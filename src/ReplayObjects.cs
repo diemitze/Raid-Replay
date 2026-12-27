@@ -1,0 +1,370 @@
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using Comfort.Common;
+using Diz.Resources;
+using EFT;
+using UnityEngine;
+using Object=UnityEngine.Object;
+using EffectSet=Il2CppSystems.Effects.Effects;
+
+namespace RaidReplay
+{
+    // Extract the main visible mesh only. Gameplay scripts, colliders and
+    // controllers belonging to a live item must never run in the viewer.
+    internal static class ItemMesh
+    {
+        internal static Mesh Geometry(Renderer r) => r.TryCast<SkinnedMeshRenderer>() is { } skin
+            ? skin.sharedMesh : r.GetComponent<MeshFilter>()?.sharedMesh;
+        internal static Renderer Main(GameObject root)
+        {
+            Renderer best=null;
+            float size=0;
+            if(!root)return null;
+            foreach(var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if(!r || !(r.TryCast<MeshRenderer>() || r.TryCast<SkinnedMeshRenderer>()))continue;
+                string name=r.name.ToLowerInvariant();
+                if(name.Contains("debug") || name.Contains("mining_kit") || name.Contains("muzzlejet") || name.Contains("lod1") ||
+                   name.Contains("lod2") || name.Contains("lod3") || name.Contains("human"))continue;
+                var mesh=Geometry(r);
+                if(!mesh)continue;
+                float squared=mesh.bounds.size.sqrMagnitude;
+                if(squared>size && squared<4){best=r;size=squared;}
+            }
+            return best;
+        }
+    }
+
+    internal sealed class ReplayObjects : IDisposable
+    {
+        const string EffectsKey="assets/systems/effects/particlesystems/effects.bundle";
+        const string AudioKey="assets/content/audio/weapons/grenade.bundle";
+        const string BankKey="assets/content/audio/banks/grenade.bundle";
+        readonly WorldGraphics world;
+        readonly RaidInfo info;
+        readonly GrenadeTape tape;
+        readonly Task loading;
+        readonly Dictionary<string,Renderer> held=new(),thrown=new();
+        readonly Dictionary<string,AudioClip> audio=new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string,SoundBank> banks=new(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string,GameObject> particles=new(StringComparer.OrdinalIgnoreCase);
+        readonly List<GameObject> models=new();
+        readonly List<Renderer> sources=new();
+        readonly Dictionary<Flight,BurstView> bursts=new();
+        readonly List<Flight> expired=new();
+        int used;
+        GameObject fragEffect, flashEffect;
+        Action release;
+        bool disposed;
+        readonly HashSet<string> reported=new();
+        public bool Loading=>!loading.IsCompleted;
+        void Warn(string issue,Exception cause=null)
+        {
+            if(reported.Add(issue))Plugin.Log.LogWarning("Предметы повтора • "+issue, cause);
+        }
+
+        public ReplayObjects(string folder,RaidInfo info,WorldGraphics world)
+        {
+            this.world=world; this.info=info;
+            try{tape=GrenadeTape.Load(folder);}
+            catch(Exception e){Warn("нет траекторий гранат",e);tape=new();}
+            loading=Load();
+        }
+        async Task Load()
+        {
+            try
+            {
+                var keys=new HashSet<string>();
+                void Include(string path)
+                {
+                    if(keys.Count<128 && GrenadeTape.Allowed(path))keys.Add(path);
+                }
+                foreach(var f in tape.Flights)Include(f.Bundle);
+                if(info.HandProps!=null)foreach(var key in info.HandProps.Values)Include(key);
+                if(tape.Flights.Count>0)
+                {
+                    keys.Add(AudioKey);keys.Add(BankKey);keys.Add(EffectsKey);
+                }
+                if(keys.Count==0)return;
+                var assets=Singleton<IEasyAssets>.Instance;
+                keys.RemoveWhere(k=>!assets.System.Nodes.ContainsKey(k));
+                if(keys.Count==0)return;
+                var token=assets.Retain(GameThread.Keys(keys),null,Il2CppSystem.Threading.CancellationToken.None);
+                release=()=>token.Release();
+                await GameThread.Wait(EasyAssetsExtensions.LoadBundles(token));
+                if(disposed)return;
+                foreach(var key in keys)
+                {
+                    try
+                    {
+                        var entries=assets.System.Nodes[key].Data?.Assets;
+                        if(entries==null)continue;
+                        foreach(var entry in entries)
+                        {
+                            if(!entry)continue;
+                            if(entry.TryCast<SoundBank>() is { } bank)banks[bank.name]=bank;
+                            else if(entry.TryCast<AudioClip>() is { } clip)audio[clip.name]=clip;
+                            else if(entry.TryCast<GameObject>() is { } root)
+                            {
+                                if(key==EffectsKey)ReadEffects(root);
+                                else ReadItem(key,root);
+                            }
+                        }
+                    }
+                    catch(Exception e){Warn("ресурсы предмета",e);}
+                }
+                if(tape.Flights.Count>0)
+                {
+                    foreach(var c in Resources.FindObjectsOfTypeAll<AudioClip>())
+                    {
+                        if(!c)continue;
+                        string name=c.name;
+                        if(name.StartsWith("gren",StringComparison.OrdinalIgnoreCase) ||
+                           name.StartsWith("rgo_rgn_",StringComparison.OrdinalIgnoreCase) ||
+                           name.StartsWith("v40_explosion",StringComparison.OrdinalIgnoreCase))audio[name]=c;
+                    }
+                    Plugin.Log.LogInfo($"Гранаты • траекторий {tape.Flights.Count}, моделей {thrown.Count}, эффектов {particles.Count}, клипов {audio.Count}");
+                }
+            }
+            catch(Exception e){Warn("подготовка",e);}
+            finally{if(disposed)Release();}
+        }
+
+        void ReadItem(string key,GameObject root)
+        {
+            if(root.GetComponent<GrenadePrefab>() is { } grenade && grenade.GrenadeItself)
+            {
+                var visual=ItemMesh.Main(grenade.GrenadeItself.gameObject);
+                if(visual)thrown[key]=visual;
+            }
+            var prefab=root.GetComponent<WeaponPrefab>();
+            if(!prefab && held.ContainsKey(key))return;
+            var renderer=ItemMesh.Main(prefab && prefab._weaponObject ? prefab._weaponObject : root);
+            if(renderer)held[key]=renderer;
+        }
+
+        void ReadEffects(GameObject root)
+        {
+            var set=root.GetComponent<EffectSet>();
+            if(!set || !root.name.Equals("Effects",StringComparison.OrdinalIgnoreCase))return;
+            foreach(var child in root.GetComponentsInChildren<ParticleSystem>(true))
+            {
+                if(child.name=="Effect Grenade Expl New (1)")fragEffect=child.gameObject;
+                if(child.name=="Effect Flash")flashEffect=child.gameObject;
+            }
+            if(set.EmissionEffects!=null)foreach(var entry in set.EmissionEffects)
+                if(entry!=null && !string.IsNullOrEmpty(entry.Key) && entry.Instance && entry.Instance._particleSystem)
+                    particles[entry.Key]=entry.Instance._particleSystem.gameObject;
+            if(set.EffectsArray==null)return;
+            foreach(var effect in set.EffectsArray)
+            {
+                if(effect==null || string.IsNullOrEmpty(effect.Name))continue;
+                if(effect.Sound)banks[effect.Name]=effect.Sound;
+                var mediator=effect.BasicParticleSystemMediator;
+                if(!mediator)continue;
+                var list=mediator._particleSystems;
+                if(list!=null && list.Length>0 && list[0])particles[effect.Name]=list[0].gameObject;
+            }
+        }
+
+        AudioClip Clip(Flight f,float distance,bool indoor,int seed)
+        {
+            try
+            {
+                string effect=f.Bundle.Contains("/v40/") ? "grenadeBank_v40" : f.Effect;
+                if(!banks.TryGetValue(effect,out var bank) && f.Kind==Burst.Frag)
+                {
+                    var name=f.Bundle.Contains("/rgn/") ? "grenadeBank_rgn" : "grenadeBank";
+                    banks.TryGetValue(name,out bank);
+                }
+                if(bank && bank.Environments is {Length:>0} envs)
+                {
+                    var ranges=envs[indoor && envs.Length>1 ? 1 : 0]?.Clips;
+                    if(ranges!=null && ranges.Length>0)
+                    {
+                        int index=Math.Min(ranges.Length-1,distance<35 ? 0 : distance<100 ? 1 : 2);
+                        var choices=ranges[index]?.Clips;
+                        if(choices!=null && choices.Length>0 && choices[seed%choices.Length])return choices[seed%choices.Length];
+                    }
+                }
+            }
+            catch(Exception e){Warn("банк звуков",e);}
+            string fallback=f.Kind switch
+            {
+                Burst.Flash => "grenade_flash_start_"+(indoor?"indoor":"outdoor")+(distance<60?"_close":"_distant"),
+                Burst.Smoke => "grenade_smoke_start",
+                Burst.Frag => "gren_expl"+(2+seed%2)+(distance<35?"_close":distance<100?"_dist1":"_dist2"),
+                _ => ""
+            };
+            if(audio.TryGetValue(fallback,out var clip))return clip;
+            if(f.Kind==Burst.Frag && audio.TryGetValue("grenade_explosion1",out clip))return clip;
+            Warn("нет звука • "+f.Kind);
+            return null;
+        }
+        public void AddSounds(ReplaySound sound,bool indoor)
+        {
+            for(int i=0;i<tape.Flights.Count;i++)
+            {
+                var flight=tape.Flights[i];
+                int seed=i;
+                if(flight.Detonated)sound.AddBurst(flight,distance=>Clip(flight,distance,indoor,seed));
+            }
+            sound.OrderBursts();
+        }
+
+        void Draw(Renderer source,Vector3 position,Quaternion rotation)
+        {
+            if(!source || used>=256)return;
+            if(used==models.Count)
+            {
+                var go=world.Child("Предмет");
+                go.AddComponent<MeshFilter>();
+                go.AddComponent<MeshRenderer>();
+                models.Add(go);
+                sources.Add(null);
+            }
+            var model=models[used++];
+            var filter=model.GetComponent<MeshFilter>();
+            var mesh=ItemMesh.Geometry(source);
+            if(filter.sharedMesh!=mesh || sources[used-1]!=source)
+            {
+                filter.sharedMesh=mesh;
+                model.GetComponent<MeshRenderer>().sharedMaterials=source.sharedMaterials;
+                sources[used-1]=source;
+            }
+            model.transform.localScale=source.transform.lossyScale;
+            model.transform.SetPositionAndRotation(position,rotation);
+            if(!model.activeSelf)model.SetActive(true);
+        }
+
+        public void Hand(int actor,Pose a,Pose b,float alpha)
+        {
+            if(info.HandProps==null || !info.HandProps.TryGetValue(a.ModelId,out var key) ||
+               key==null || !held.TryGetValue(key,out var renderer))return;
+            try
+            {
+                if(a.ModelId!=b.ModelId)b=a;
+                int index=Rig.Prop;
+                if(!Has(a,index))index=Has(a,Rig.WeaponMesh)?Rig.WeaponMesh:Rig.Weapon;
+                if(!Has(a,index))return;
+                if(!Has(b,index))b=a;
+                Draw(renderer,Vector3.Lerp(a.BonePositions[index],b.BonePositions[index],alpha),
+                    Quaternion.Slerp(a.BoneRotations[index],b.BoneRotations[index],alpha));
+            }
+            catch(Exception e){Warn("предмет в руках "+actor,e);}
+            static bool Has(Pose p,int i)=>p.BonePositions.Length>i &&
+                (p.BonePositions[i]-p.Position).sqrMagnitude is >.000001f and <16f;
+        }
+        public void EndFrame()
+        {
+            for(int i=used;i<models.Count;i++)if(models[i].activeSelf)models[i].SetActive(false);
+        }
+        public void Begin(float time)
+        {
+            used=0;
+            expired.Clear();
+            foreach(var pair in bursts)
+            {
+                float age=time-pair.Key.End;
+                if(age<0 || age>=pair.Key.EffectLife)expired.Add(pair.Key);
+            }
+            foreach(var f in expired){bursts[f].Dispose();bursts.Remove(f);}
+            foreach(var f in tape.Flights)
+            {
+                if(time<f.Start || time>=f.End+f.EffectLife)continue;
+                try
+                {
+                    if(f.At(time,out var a,out var b,out var blend))
+                    {
+                        if(!thrown.TryGetValue(f.Bundle,out var mesh) && !held.TryGetValue(f.Bundle,out mesh))
+                        {Warn("нет модели • "+f.Kind);continue;}
+                        var rot=Quaternion.Slerp(a.Rotation,b.Rotation,blend);
+                        var pos=Vector3.Lerp(a.Position,b.Position,blend);
+                        if(thrown.ContainsKey(f.Bundle))
+                        {
+                            var origin=mesh.GetComponentInParent<GrenadeSettings>(true);
+                            if(origin)
+                            {
+                                pos+=rot*origin.transform.InverseTransformPoint(mesh.transform.position);
+                                rot=rot*Quaternion.Inverse(origin.transform.rotation)*mesh.transform.rotation;
+                            }
+                        }
+                        Draw(mesh,pos,rot);
+                    }
+                    else if(f.Detonated && time>=f.End)
+                    {
+                        if(!bursts.TryGetValue(f,out var view))
+                        {
+                            if(bursts.Count>=32)continue;
+                            if(!particles.TryGetValue(f.Effect,out var prefab))
+                                prefab=f.Kind switch { Burst.Flash=>flashEffect, Burst.Frag=>fragEffect, _=>null };
+                            if(!prefab){Warn("нет эффекта • "+f.Kind);continue;}
+                            bursts.Add(f,view=new BurstView(world,prefab,f.Points[^1].Position,f.Kind==Burst.Smoke));
+                        }
+                        view.Show(time-f.End);
+                    }
+                }
+                catch(Exception e){Warn("показ гранаты",e);}
+            }
+        }
+
+        sealed class BurstView : IDisposable
+        {
+            readonly GameObject root;
+            readonly ParticleSystem system;
+            readonly Light light;
+            float previous=-1;
+            public BurstView(WorldGraphics world,GameObject prefab,Vector3 position,bool smoke)
+            {
+                root=world.Child("Взрыв");
+                root.SetActive(false);
+                try
+                {
+                    root.transform.position=position;
+                    var obj=Object.Instantiate(prefab,root.transform,false);
+                    obj.transform.localPosition=Vector3.zero;
+                    foreach(var child in obj.GetComponentsInChildren<Transform>(true))child.gameObject.layer=world.Layer;
+                    foreach(var component in obj.GetComponentsInChildren<MonoBehaviour>(true))if(component)component.enabled=false;
+                    foreach(var source in obj.GetComponentsInChildren<AudioSource>(true))source.enabled=false;
+                    foreach(var lamp in obj.GetComponentsInChildren<Light>(true))lamp.enabled=false;
+                    foreach(var group in obj.GetComponentsInChildren<LODGroup>(true))group.enabled=false;
+                    uint seed=1;
+                    foreach(var part in obj.GetComponentsInChildren<ParticleSystem>(true))
+                    {
+                        part.useAutoRandomSeed=false;
+                        part.randomSeed=seed++;
+                    }
+                    system=obj.GetComponent<ParticleSystem>();
+                    if(!smoke)
+                    {
+                        light=root.AddComponent<Light>();
+                        light.type=LightType.Point; light.cullingMask=world.Mask;
+                        light.range=9;light.color=new Color(1,.73f,.42f);
+                    }
+                    obj.SetActive(true);
+                    root.SetActive(true);
+                }
+                catch { Dispose();throw; }
+            }
+            public void Show(float age)
+            {
+                if(age==previous)return;
+                if(light)light.intensity=4f*Mathf.Clamp01(1-age/.15f);
+                bool restart=previous<0 || age<previous || age-previous>.35f;
+                if(system)system.Simulate(restart?age:age-previous,true,restart,false);
+                previous=age;
+            }
+            public void Dispose(){if(root){root.SetActive(false);Object.Destroy(root);}}
+        }
+        void Release(){var a=release;release=null;a?.Invoke();}
+        public void Dispose()
+        {
+            if(disposed)return;
+            disposed=true;
+            foreach(var pair in bursts)pair.Value.Dispose();
+            foreach(var model in models)if(model){model.SetActive(false); Object.Destroy(model);}
+            if(!Loading)Release();
+        }
+    }
+}

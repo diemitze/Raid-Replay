@@ -1,0 +1,159 @@
+using System.Collections.Generic;
+using EFT;
+using EFT.CameraControl;
+using EFT.InventoryLogic;
+using UnityEngine;
+
+namespace RaidReplay
+{
+    internal sealed partial class RaidCapture
+    {
+        private sealed class Rig
+        {
+            public int Index;
+            public Player Player;
+            public Player.AbstractHandsController Hands;
+            public Item Held;
+            public bool Dead;
+            private Transform leftCalf, rightCalf, leftFoot, rightFoot;
+            private readonly List<Item> worn = new List<Item>(48);
+            private float nextCheck;
+            private bool actionWarning;
+
+            public bool EquipmentChanged(Player player, float now, bool refresh)
+            {
+                if (!refresh && now < nextCheck) return false;
+                // Stagger the first poll of bots that spawned together.
+                nextCheck = now + (worn.Count == 0 ? .5f + Index % 13 / 26f : 1f);
+                var equipment = player.Profile.Inventory?.Equipment;
+                if (equipment == null) return false;
+                int n = 0;
+                bool changed = false;
+                for (int i = 0; i < 4; i++)
+                    CheckSlot(equipment.GetSlot((EquipmentSlot)i), ref n, ref changed, 0);
+                foreach (var slot in InventoryEquipment.AllVisualSlotNames)
+                    CheckSlot(equipment.GetSlot(slot), ref n, ref changed, 0);
+                if (worn.Count > n)
+                {
+                    worn.RemoveRange(n, worn.Count - n);
+                    changed = true;
+                }
+                return changed;
+            }
+
+            // A mounted device or sight can change without replacing the helmet
+            // or gun. Ignore grids (bag contents) and individual cartridges.
+            private void CheckSlot(Slot slot, ref int index, ref bool changed, int depth)
+            {
+                var item = slot?.ContainedItem;
+                if (item?.TryCast<Ammo>() != null) item = null;
+                if (index >= worn.Count) { worn.Add(item); changed = true; }
+                else if (!GameThread.Same(worn[index], item)) { worn[index] = item; changed = true; }
+                index++;
+                if (depth >= 12 || item?.TryCast<CompoundItem>() is not { } parent || parent.Slots == null) return;
+                foreach (var child in parent.Slots) CheckSlot(child, ref index, ref changed, depth + 1);
+            }
+
+            public void Bind(Player player)
+            {
+                Player = player;
+                var b = player.PlayerBones;
+                // The exact calf and foot are not exposed by PlayerBones. Cache
+                // the matching leg transforms once, outside the sampling loop.
+                var pelvis = b.Pelvis?.Original;
+                if (!pelvis) return;
+                foreach (var t in pelvis.GetComponentsInChildren<Transform>(true))
+                {
+                    switch (t.name)
+                    {
+                        case "Base HumanLCalf": case "HumanLCalf": leftCalf = t; break;
+                        case "Base HumanRCalf": case "HumanRCalf": rightCalf = t; break;
+                        case "Base HumanLFoot": case "HumanLFoot": leftFoot = t; break;
+                        case "Base HumanRFoot": case "HumanRFoot": rightFoot = t; break;
+                    }
+                    if (leftCalf && rightCalf && leftFoot && rightFoot) break;
+                }
+            }
+
+            private static Vector3 Point(BifacialTransform t, Vector3 fallback)
+            {
+                if (t == null || (!t.Original && !t.UseImitation)) return fallback;
+                var p = t.position;
+                return (p - fallback).sqrMagnitude <= 9f ? p : fallback;
+            }
+
+            private static Vector3 Point(Transform t, Vector3 fallback)
+            {
+                if (!t) return fallback;
+                Vector3 p = t.position;
+                // A culled bot can use an imitated skeleton while its render
+                // bones are still at the last visible position.
+                return (p - fallback).sqrMagnitude <= 2.25f ? p : fallback;
+            }
+
+            private static Vector3 Point(Transform[] pair, int hand, Vector3 fallback) =>
+                pair != null && pair.Length > hand ? Point(pair[hand], fallback) : fallback;
+
+            public Pose Read(Player player, bool local)
+            {
+                var b = player.PlayerBones;
+                Vector3 origin = player.Position;
+                Quaternion rotation = b.BodyTransform.rotation;
+                Vector3 forward = rotation * Vector3.forward;
+                Vector3 right = rotation * Vector3.right;
+                Vector3 look = player.MovementContext == null ? forward : player.LookDirection;
+                if (look.sqrMagnitude < 0.0001f) look = forward;
+                var j = new Vector3[18];
+                j[0] = Point(b.Head, origin + Vector3.up * 1.65f);
+                j[3] = Point(b.Pelvis, origin + Vector3.up * .94f);
+                j[2] = Point(b.Ribcage, Vector3.Lerp(j[3], j[0], .6f));
+                j[1] = Point(b.Neck, Vector3.Lerp(j[2], j[0], .55f));
+                j[16] = Point(b.WeaponRoot, j[2] + look * .22f);
+                j[17] = Point(b.Fireport, j[16] + look * .5f);
+                j[4] = Point(b.Upperarms, 0, j[1] - right * .19f);
+                j[6] = Point(b.LeftPalm, j[16] + look * .22f);
+                j[5] = Point(b.Forearms, 0, (j[4] + j[6]) * .5f - Vector3.up * .15f);
+                j[7] = Point(b.Upperarms, 1, j[1] + right * .19f);
+                j[9] = Point(b.RightPalm, j[16]);
+                j[8] = Point(b.Forearms, 1, (j[7] + j[9]) * .5f - Vector3.up * .15f);
+                j[10] = Point(b.LeftThigh1, j[3] - right * .1f);
+                j[13] = Point(b.RightThigh1, j[3] + right * .1f);
+                j[12] = Point(leftFoot, origin - right * .11f + Vector3.up * .08f);
+                j[15] = Point(rightFoot, origin + right * .11f + Vector3.up * .08f);
+                j[11] = Point(leftCalf, Point(b.LeftThigh2, (j[10] + j[12]) * .5f));
+                j[14] = Point(rightCalf, Point(b.RightThigh2, (j[13] + j[15]) * .5f));
+
+                var pose = new Pose
+                {
+                    Actor = Index, Alive = !Dead, Position = origin, Rotation = rotation, Joints = j,
+                    Eye = j[0] + look * .1f + Vector3.up * .055f,
+                    Look = look.sqrMagnitude > .0001f ? Quaternion.LookRotation(look) : rotation
+                };
+                if(!Dead && !actionWarning)
+                {
+                    try
+                    {
+                        var hands=player.HandsController?.TryCast<Player.FirearmController>();
+                        if(hands!=null) pose.HandsBusy=hands.IsInReloadOperation() || hands.IsInInteraction();
+                    }
+                    catch(System.Exception e)
+                    {
+                        actionWarning=true;
+                        Plugin.Log.LogWarning("Состояние рук • "+Index, e);
+                    }
+                }
+                if (local)
+                {
+                    var camera = CameraManager.Instance?.Camera;
+                    if (camera)
+                    {
+                        var t = camera.transform;
+                        t.GetPositionAndRotation(out pose.Eye, out pose.Look);
+                        pose.Fov = camera.fieldOfView;
+                    }
+                }
+                return pose;
+            }
+        }
+    }
+}

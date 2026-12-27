@@ -1,0 +1,167 @@
+param([string]$Game,[string]$Dll)
+$ErrorActionPreference='Stop'
+$root=Split-Path -Parent $PSScriptRoot
+$managed=Join-Path $Game 'BepInEx\interop'
+$dir=Join-Path $root 'obj\checks'
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+& node "$PSScriptRoot\Scenes.cjs" $Game
+if($LASTEXITCODE){throw 'Несовпадение метаданных сцен'}
+$version=(& dotnet --list-sdks | Select-Object -Last 1)
+if ($version -notmatch '^(\S+) \[(.+)\]') {throw 'Нужен .NET SDK'}
+$csc=Join-Path "$($Matches[2])\$($Matches[1])" 'Roslyn\bincore\csc.dll'
+$files=@('src\Model.cs','src\Language.cs','src\GearLayout.cs','src\KillTimeline.cs','src\Tape.cs','src\SoundTape.cs','src\GrenadeTape.cs','tests\TapeChecks.cs') | ForEach-Object {Join-Path $root $_}
+$refs=Get-ChildItem "$Game\dotnet\*.dll" | Where-Object { $_.Name -match '^(mscorlib|netstandard|System\.)' -and $_.Name -notlike '*.Native.dll' }
+$libs=@("$managed\UnityEngine.CoreModule.dll","$managed\Il2Cppmscorlib.dll","$Game\BepInEx\core\Il2CppInterop.Runtime.dll","$Game\BepInEx\core\Il2CppInterop.Common.dll")
+$flags=($refs.FullName + $libs) | ForEach-Object { "-r:$_" }
+Copy-Item -LiteralPath $libs -Destination $dir -Force
+& dotnet $csc -noconfig -nologo -nostdlib -optimize+ -target:exe -nowarn:0649 @flags "-out:$dir\Checks.dll" @files
+if($LASTEXITCODE){throw 'Ошибка сборки тестов'}
+'{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' | Set-Content -Path "$dir\Checks.runtimeconfig.json" -Encoding ASCII
+& dotnet "$dir\Checks.dll" $dir
+if($LASTEXITCODE){throw 'Ошибка проверки записи'}
+& dotnet $csc -noconfig -nologo -nostdlib -optimize+ -target:exe @flags "-out:$dir\UnityCheck.dll" "$PSScriptRoot\UnityCheck.cs"
+if($LASTEXITCODE){throw 'Ошибка сборки проверки DLL'}
+& dotnet exec --runtimeconfig "$dir\Checks.runtimeconfig.json" "$dir\UnityCheck.dll" $Game $Dll
+if($LASTEXITCODE){throw 'Ошибка загрузки типов DLL'}
+Add-Type -Path "$Game\BepInEx\core\Mono.Cecil.dll"
+$mod=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($Dll)
+$gameAsm=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$managed\Assembly-CSharp.dll")
+try {
+    $bodies=@($mod.MainModule.GetTypes())
+    $plugin=$mod.MainModule.GetType('RaidReplay.Plugin')
+    if($plugin.BaseType.FullName -ne 'BepInEx.Unity.IL2CPP.BasePlugin' -or 'Load' -notin $plugin.Methods.Name){throw 'Нет точки входа IL2CPP'}
+    if('LateUpdate' -notin $mod.MainModule.GetType('RaidReplay.ReplayLoop').Methods.Name){throw 'Нет цикла записи'}
+    $preview=$mod.MainModule.GetType('RaidReplay.Preview')
+    $calls=$preview.Methods.Where({$_.HasBody}).Body.Instructions.Operand | Where-Object {$_ -is [Mono.Cecil.MethodReference]} | ForEach-Object {$_.DeclaringType.FullName+'::'+$_.Name}
+    if('MenuPlayerPoser::LateUpdate' -notin $calls -or 'UnityEngine.Transform::SetParent' -in $calls -or $mod.MainModule.GetType('RaidReplay.ArmFit')){throw 'Неверная привязка модели повтора'}
+    if($gameAsm.MainModule.GetType('PlayerBones').Methods.Where({$_.Name -eq 'ShiftWeaponRoot'}).Count -ne 1){throw 'Изменился ShiftWeaponRoot'}
+    Write-Output 'PASS • вызов MenuPlayerPoser.LateUpdate и наличие ShiftWeaponRoot в DLL'
+    $grenadeHooks=@($gameAsm.MainModule.GetType('EFT.Grenade').Methods | Where-Object Name -eq 'Explosion')
+    if ($grenadeHooks.Count -ne 2 -or !($grenadeHooks | Where-Object { !$_.IsStatic -and $_.Parameters.Count -eq 0 }) -or
+        !($grenadeHooks | Where-Object { $_.IsStatic -and $_.Parameters.Count -eq 8 -and $_.Parameters[2].ParameterType.FullName -eq 'UnityEngine.Vector3' }) -or
+        ($grenadeHooks.CustomAttributes | Where-Object {$_.AttributeType.Name -eq 'SharedBodyAttribute'})) { throw 'Изменились методы взрыва гранаты' }
+    if ('EFT.UI.PlayerModelLoader::CreateWeapon' -notin $calls -or 'Switch' -notin $preview.Methods.Name -or
+        'AlignPortrait' -notin $preview.Methods.Name -or 'RestorePortrait' -notin $preview.Methods.Name) {throw 'Нет смены предмета или привязки портрета'}
+    Write-Output 'PASS • методы смены предмета, портрета и событий гранат'
+    $cache=@{}
+    try {
+        foreach($line in Get-Content "$root\src\SceneTypes.cs"){
+            if($line -notmatch '"([^"]+), ([^"]+)"'){continue}
+            $typeName=$Matches[1];$assembly=$Matches[2]
+            if(!$cache.ContainsKey($assembly)){$cache[$assembly]=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$managed\$assembly.dll")}
+            if(!$cache[$assembly].MainModule.GetType($typeName)){throw "Нет компонента $typeName"}
+        }
+    } finally {foreach($lib in $cache.Values){$lib.Dispose()}}
+    $overloads=$gameAsm.MainModule.GetType('EFT.UI.MenuScreen').Methods | Where-Object {$_.Name -eq 'Show' -and $_.Parameters.Count -eq 5}
+    if($overloads.Parameters[3].ParameterType.FullName -ne 'EFT.Profile'){throw 'Изменился аргумент профиля'}
+    if(!($gameAsm.MainModule.GetType('BetterSource').Methods | Where-Object {$_.Name -eq 'Release' -and !$_.Parameters.Count})){throw 'Нет BetterSource.Release()'}
+    foreach ($asset in 'RaidReplay.Controls.png','RaidReplay.Lucide-LICENSE.txt') {
+        if ($asset -notin $mod.MainModule.Resources.Name) {throw "В DLL нет ресурса $asset"}
+    }
+    $linePoints=0
+    $previewCalls=0
+    $sceneCalls=0
+    $characterViews=@{}
+    $detachedControllers=0
+    $targets=@{
+        'EFT.UI.MenuScreen'='Show','TranslateCommand'
+        'LocationScene'='Awake'
+        'EFT.InputSystem.InputNodeAbstract'='TranslateInput'
+        'EFT.UI.PlayerModelLoader'='GetItemInHands','CreateWeapon'
+        'EFT.GameWorld'='OnGameStarted','Dispose','RegisterGrenade'
+        'EFT.Grenade'='Explosion','OnExplosion'
+        'SmokeGrenade'='OnExplosion'
+        'VolumetricGrenade'='OnExplosion'
+        'EFT.LocalGame'='Stop'
+        'EFT.Ballistics.BallisticsCalculator'='UpdateShots'
+        'EFT.ModernLoadScenesFromPreset'='LoadScene'
+        'BetterSource'='Play','PlayScheduled','Release'
+        'SuperSource'='SetScheduledEndTime'
+        'SimpleSource'='SetScheduledEndTime'
+    }
+    foreach($name in $targets.Keys){
+        $type=$gameAsm.MainModule.GetType($name)
+        foreach($method in $targets[$name]){
+            if(!($type.Methods | Where-Object {$_.Name -eq $method -and $_.HasBody})){throw "Нет метода $name.$method"}
+        }
+    }
+    $menuHooks=@{
+        'EFT.UI.BaseItemContextInteractions'='ExecuteInteractionInternal','IsActive','IsInteractive'
+        'EFT.GameWorld'='RegisterGrenade'
+        'EFT.Grenade'='OnExplosion'
+        'SmokeGrenade'='OnExplosion'
+        'VolumetricGrenade'='OnExplosion'
+        'EFT.UI.OtherPlayerProfileItemContextInteraction'='get_AvailableInteractions'
+        'EFT.UI.ItemUiContext'='InitSpecificationPanel'
+    }
+    foreach($name in $menuHooks.Keys) {
+        $type=$gameAsm.MainModule.GetType($name)
+        foreach($method in $menuHooks[$name]) {
+            $matchesFound=@($type.Methods | Where-Object Name -eq $method)
+            if($matchesFound.Count -ne 1 -or !$matchesFound[0].HasBody -or
+                ($matchesFound[0].CustomAttributes | Where-Object {$_.AttributeType.Name -eq 'SharedBodyAttribute'})){
+                throw "Недоступен метод штатного меню $name.$method"
+            }
+        }
+    }
+    foreach ($t in $bodies) {
+        if ($t.FullName -match '^RaidReplay\.(MapCapture|MapFile|MapReadback|MapChecks)' -or 'TestOnly' -in $t.Methods.Name -or 'TestArchiveFrame' -in $t.Methods.Name){throw "Лишний код в сборке $t"}
+        if ($t.FullName -match '^RaidReplay\.(Actor|Gear|RaidInfo|Kill|Frame|Pose|Shot|Cue|Effect|Flight|Flight/Sample|GrenadeTape)$'){
+            foreach($f in $t.Fields) {
+                if ($f.FieldType.FullName -match 'EFT\.|JsonType\.|UnityEngine\.(Transform|Object|GameObject)') {throw "Игровой объект в снимке $f"}
+            }
+        }
+        foreach($method in $t.Methods) {
+            if(!$method.HasBody){continue}
+            foreach($i in $method.Body.Instructions) {
+                if($i.Operand -isnot [Mono.Cecil.MemberReference]) {continue}
+                $api=$i.Operand.DeclaringType.FullName
+                if($i.OpCode.Name -in 'call','callvirt','newobj'){
+                    if ($api -in 'EFT.Grenade','GrenadeFactory','Throwable' -and $i.Operand.Name -notlike 'get_*') {throw "Игровое действие вместо чтения гранаты $i"}
+                    if($api -eq 'UnityEngine.LineRenderer'){
+                        if($i.Operand.Name -like 'SetPositions*'){throw 'Недоступный в EFT 48982 вызов LineRenderer.SetPositions'}
+                        if($i.Operand.Name -eq 'SetPosition'){$linePoints++}
+                    }
+                    if($api -eq 'EFT.ModernLoadScenesFromPreset' -and $i.Operand.Name -eq 'LoadScene'){$sceneCalls++}
+                    if($api -match '^EFT\.(TarkovApplication|BotController|BotsController|LocalGame$|ClientGame$|IBackendSession)' -or
+                       $i.Operand.Name -match '^(CreateGameWorld|LoadMapAndData|SpawnLoot|SaveProfile|SendRaidResult|LocalGameCreate)' -or
+                       ($api -match '^EFT\.GameWorld$' -and $i.Operand.Name -match '^(\.ctor|Create|Init|Spawn)')){throw "Запуск игрового рейда $i"}
+                }
+                if($t.FullName -match '^RaidReplay\.(ArchiveUI|Viewer|WorldGraphics|MenuButton|Figure)($|/)' -and $api -match '^EFT\.(InventoryLogic\.|Profile|ItemFactory|IEftSession|GameWorld)'){throw "Доступ интерфейса к инвентарю $i"}
+                if($t.FullName -match '^RaidReplay\.(ArchiveItemContext|CharacterPanel)($|/)' -and
+                    $api -match '^UnityEngine\.GUI(Layout)?$|^RaidReplay\.ReplayUI$'){throw "Ручная отрисовка меню предмета $i"}
+                if($api -eq 'EFT.InventoryLogic.InventoryController'){
+                    if ($t.FullName -ne 'RaidReplay.ReplayEquipment' -or $method.Name -ne 'Controller' -or
+                        $i.OpCode.Name -ne 'newobj' -or $i.Previous.Previous.Operand.DeclaringType.FullName -ne 'EFT.NextObservedPlayer.ObservedPlayerInventoryInfo'){
+                        throw "Нужен отдельный контроллер экипировки $i"
+                    }
+                    $detachedControllers++
+                }
+                if ($t.FullName -eq 'RaidReplay.CharacterPanel' -and $i.Operand.Name -eq 'Show' -and
+                    $api -in 'EFT.UI.EquipmentTab','EFT.UI.ContainersPanel','EFT.UI.InfoWindow','EFT.UI.GridWindow','EFT.UI.SimpleContextMenu') {$characterViews[$api]=$true}
+                if($api -match '^EFT\.(InventoryLogic\.Stash|IEftSession|ItemFactory)|^System\.Net\.|^UnityEngine\.Networking\.'){throw "Неожиданная операция $i"}
+                if($api -match '^EFT\.(InventoryLogic\.(InventoryController|InventoryEquipment|Item)|Profile)$' -and $i.Operand.Name -match '^set_'){throw "Изменение игрового предмета $i"}
+                if($i.OpCode.Name -in 'stfld','stsfld' -and $api -match '^EFT\.(InventoryLogic\.|Profile)'){throw "Запись в инвентарь $i"}
+                if($api -eq 'EFT.UI.PlayerModelLoader' -and $i.Operand.Name -eq 'Load'){
+                    $before=$i.Previous
+                    for ($j=0; $j -lt 28 -and $null -ne $before; $j++) {
+                        if ($before.OpCode.Name -eq 'ldc.r4' -and $before.Previous.OpCode.Name -eq 'ldnull') { $previewCalls++;break }
+                        $before=$before.Previous
+                    }
+                }
+            }
+        }
+    }
+    if (!$linePoints){throw 'Не найдена передача точек траектории'}
+    Write-Output 'PASS • линии используют SetPosition без SetPositions_Injected'
+    if ($previewCalls -ne 1){throw 'Не подтверждён вызов PlayerModelLoader.Load без контроллера инвентаря'}
+    if ($sceneCalls -ne 1){throw 'Не подтверждена загрузка сцены штатным загрузчиком EFT'}
+    if ($characterViews.Count -ne 5 -or $detachedControllers -ne 1 -or $mod.MainModule.Resources.Name -contains 'RaidReplay.Character.png'){
+        throw 'Не подтверждены штатные панели персонажа и отдельный инвентарь'
+    }
+    Write-Output 'PASS • штатные панели EFT и изолированный контроллер снаряжения'
+    Write-Output 'PASS • штатная загрузка сцены, без запуска рейда, генерации лута и отправки результата в профиль'
+    Write-Output 'PASS • методы SPT найдены, снимки изолированы, нет записи в инвентарь и вызовов сети, в 3D-осмотр передан пустой контроллер'
+}
+finally {$mod.Dispose();$gameAsm.Dispose()}
+

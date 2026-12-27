@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Game Condition="'$(Game)' == ''">D:\EscapeFromTarkovRelease</Game>
+    <Core>$(Game)\BepInEx\core</Core>
+    <Interop>$(Game)\BepInEx\interop</Interop>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <NoStdLib>true</NoStdLib>
+    <DebugType>embedded</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=/_/RaidReplay</PathMap>
+    <Optimize>true</Optimize>
+    <OutputPath>dist\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="src\*.cs" />
+    <EmbeddedResource Include="assets\Controls.png" LogicalName="RaidReplay.Controls.png" />
+    <EmbeddedResource Include="assets\Lucide-LICENSE.txt" LogicalName="RaidReplay.Lucide-LICENSE.txt" />
+    <Reference Include="$(Game)\dotnet\System.*.dll;$(Game)\dotnet\mscorlib.dll;$(Game)\dotnet\netstandard.dll;$(Game)\dotnet\Microsoft.CSharp.dll"
+               Exclude="$(Game)\dotnet\*.Native.dll" Private="false" />
+    <Reference Include="$(Core)\BepInEx*.dll;$(Core)\0Harmony.dll;$(Core)\Il2CppInterop.Runtime.dll;$(Core)\Il2CppInterop.Common.dll;$(Core)\SemanticVersioning.dll" Private="false" />
+    <Reference Include="$(Interop)\*.dll" Exclude="$(Interop)\Newtonsoft.Json.dll" Private="false" />
+  </ItemGroup>
+</Project>
