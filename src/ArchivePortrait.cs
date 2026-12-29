@@ -7,7 +7,7 @@ namespace RaidReplay
     // One isolated preview of the recorded visual, never the active player's profile.
     internal sealed class ArchivePortrait : IDisposable
     {
-        const int Layer = 7;
+        internal const int Layer = 7;
         GameObject stage;
         Camera camera;
         Preview model;
@@ -44,16 +44,16 @@ namespace RaidReplay
             catch (Exception ex) { Fail(ex); }
         }
 
-        T Child<T>(string name) where T : Component
+        static T Child<T>(GameObject stage, string name) where T : Component
         {
             var obj = new GameObject(name);
             obj.transform.SetParent(stage.transform, false);
             return obj.AddComponent<T>();
         }
 
-        void Lamp(Vector3 rotation, float intensity, Color color)
+        static void Lamp(GameObject stage, Vector3 rotation, float intensity, Color color)
         {
-            var lamp = Child<Light>("Свет");
+            var lamp = Child<Light>(stage, "Свет");
             lamp.type = LightType.Directional;
             lamp.cullingMask = 1 << Layer;
             lamp.transform.localRotation = Quaternion.Euler(rotation);
@@ -61,9 +61,9 @@ namespace RaidReplay
             lamp.color = color;
         }
 
-        void SetUp()
+        internal static Camera CreateCamera(GameObject stage, RenderTexture target)
         {
-            camera = Child<Camera>("Камера");
+            var camera = Child<Camera>(stage, "Камера");
             camera.enabled = false;
             camera.cullingMask = 1 << Layer;
             camera.clearFlags = CameraClearFlags.SolidColor;
@@ -75,10 +75,10 @@ namespace RaidReplay
             camera.farClipPlane = 9;
             camera.fieldOfView = 24;
             camera.transform.localPosition = new Vector3(0, .93f, -4.8f);
-            target = new RenderTexture(640, 960, 24, RenderTextureFormat.ARGB32);
             camera.targetTexture = target;
-            Lamp(new Vector3(38, 32, 0), 1.16f, new Color(1,.96f,.9f));
-            Lamp(new Vector3(17, -129, 0), .76f, new Color(.73f,.84f,1));
+            Lamp(stage, new Vector3(38, 32, 0), 1.16f, new Color(1,.96f,.9f));
+            Lamp(stage, new Vector3(17, -129, 0), .76f, new Color(.73f,.84f,1));
+            return camera;
         }
 
         public void Update()
@@ -89,7 +89,11 @@ namespace RaidReplay
             {
                 model.PortraitFrame();
                 if (Time.unscaledTime < nextRender) return;
-                if (!camera) SetUp();
+                if (!camera)
+                {
+                    target = new RenderTexture(640, 960, 24, RenderTextureFormat.ARGB32);
+                    camera = CreateCamera(stage, target);
+                }
                 try
                 {
                     model.AlignPortrait();

@@ -196,24 +196,25 @@ namespace RaidReplay
         }
         public void Fill(Frame f)
         {
-            foreach(var p in f.Poses)
+            foreach(var p in f.Poses) Fill(p);
+        }
+        public void Fill(Pose p)
+        {
+            if(current.TryGetValue(p.Actor,out var model)) p.ModelId=model;
+            if(!rigs.TryGetValue(p.Actor,out var bones)) return;
+            p.BonePositions=new Vector3[bones.Length]; p.BoneRotations=new Quaternion[bones.Length];
+            var fingerMarker=p.Position+Vector3.up;
+            for(int k=0;k<bones.Length;k++)
             {
-                if(current.TryGetValue(p.Actor,out var model)) p.ModelId=model;
-                if(!rigs.TryGetValue(p.Actor,out var bones)) continue;
-                p.BonePositions=new Vector3[bones.Length]; p.BoneRotations=new Quaternion[bones.Length];
-                var fingerMarker=p.Position+Vector3.up;
-                for(int k=0;k<bones.Length;k++)
+                var bone=bones[k];
+                if(!bone) {p.BonePositions[k]=p.Position; p.BoneRotations[k]=Quaternion.identity;continue;}
+                if(k>=Rig.Fingers && k<Rig.WeaponMesh)
                 {
-                    var bone=bones[k];
-                    if(!bone) {p.BonePositions[k]=p.Position; p.BoneRotations[k]=Quaternion.identity;continue;}
-                    if(k>=Rig.Fingers && k<Rig.WeaponMesh)
-                    {
-                        // Relative finger rotations keep a stationary grip compressible.
-                        p.BonePositions[k]=fingerMarker;
-                        p.BoneRotations[k]=bone.localRotation;
-                    }
-                    else bone.GetPositionAndRotation(out p.BonePositions[k],out p.BoneRotations[k]);
+                    // Relative finger rotations keep a stationary grip compressible.
+                    p.BonePositions[k]=fingerMarker;
+                    p.BoneRotations[k]=bone.localRotation;
                 }
+                else bone.GetPositionAndRotation(out p.BonePositions[k],out p.BoneRotations[k]);
             }
         }
         public void Dispose()
@@ -409,9 +410,11 @@ namespace RaidReplay
         PlayerVisualRepresentation outfit;
         int heldSlot=-1;
         bool switchFailed;
-        public Preview(ModelIndex index, int id, Transform parent,int layer,bool inspect,bool portrait=false)
+        readonly bool hitView;
+        public Preview(ModelIndex index, int id, Transform parent,int layer,bool inspect,bool portrait=false,bool hitView=false)
         {
             Id=id; this.layer=layer; this.parent=parent;
+            this.hitView=hitView;
             _=Load(index,inspect,portrait);
         }
         async Task Load(ModelIndex index,bool inspect,bool portrait)
@@ -427,6 +430,7 @@ namespace RaidReplay
                 var poser=loader.ModelPlayerPoser;
                 if(!poser || !loader.PlayerBody) throw new InvalidDataException(Language.Pick("Не загружена фигура.", "Character model failed to load."));
                 body=loader.PlayerBody.transform;
+                if(hitView && poser.BottomShadow)poser.BottomShadow.SetActive(false);
                 // The archive uses the game's own idle stance. Only playback overrides the skeleton.
                 if (portrait)
                 {
@@ -566,7 +570,7 @@ namespace RaidReplay
                 var held=outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
                 firearm=held?.TryCast<Weapon>()!=null;
 
-                audio=Audio.Load(prefab,held);
+                if(!hitView)audio=Audio.Load(prefab,held);
             }
             if(inspect && !weapon) throw new InvalidDataException(Language.Pick("Нет модели оружия.", "Missing weapon model."));
             var pb=poser.PBones;
@@ -746,6 +750,8 @@ namespace RaidReplay
                     bones[i].localRotation=Quaternion.Slerp(a.BoneRotations[i],b.BoneRotations[i],t);
                     continue;
                 }
+                // A captured first-person hand can be outside the reach of the
+                // third-person skeleton. Always keep the menu rig's bone lengths.
                 if(Arm(i))
                 {
                     bones[i].rotation=Quaternion.Slerp(a.BoneRotations[i],b.BoneRotations[i],t);

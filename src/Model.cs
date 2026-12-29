@@ -8,6 +8,7 @@ namespace RaidReplay
     {
         public int Version = 1;
         public string Id = Guid.NewGuid().ToString("N");
+        [System.Text.Json.Serialization.JsonIgnore] public bool Favorite;
         public string Map = "", MapKey = "", Result = "ДЕЗЕРТИР";
         public DateTime Ended = DateTime.Now;
         public int Hz = 30, LocalActor;
@@ -21,6 +22,7 @@ namespace RaidReplay
         // Only temporary items (no equipment slot). Older archives omit these.
         public Dictionary<int,string> HandProps = new();
         [System.Text.Json.Serialization.JsonIgnore] public readonly GrenadeTape Grenades = new();
+        [System.Text.Json.Serialization.JsonIgnore] public HitTape Hits;
         [System.Text.Json.Serialization.JsonIgnore] public List<Shot> Shots = new List<Shot>();
     }
 

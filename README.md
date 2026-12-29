@@ -1,4 +1,4 @@
-# Raid Replay 1.0.1
+# Raid Replay 1.1.0
 
 [Русская версия](docs/README.ru.md) · [Reporting a problem](docs/Diagnostics.txt)
 
@@ -9,8 +9,8 @@ Raid Replay records your SPT raids and lets you revisit them from the main menu.
 ## Install and play
 
 1. Close the game. If you have the compiled release, extract its `BepInEx` folder into the folder containing `EscapeFromTarkov.exe`. The plugin belongs at `BepInEx\plugins\RaidReplay\RaidReplay.dll`.
-2. Start the game and complete a raid. Recording defaults to 30 Hz. F12 lets you turn recording off or select 20, 30 or 60 Hz for the next raid.
-3. Click the camera beside the play button in the main menu. Select a raid and open **Replay**.
+2. Start the game and complete a raid. Recording defaults to 30 Hz.
+3. Click the camera beside the play button in the main menu. Select a raid and click **Watch**. Open **Settings** in the archive to turn recording off or select 20, 30 or 60 Hz for the next raid.
 
 | Control | Action |
 | --- | --- |
@@ -21,11 +21,11 @@ Raid Replay records your SPT raids and lets you revisit them from the main menu.
 | J / K | Jump to the previous or next kill |
 | Tab, F1 | Toggle tactical view, show all controls |
 
-## Changes in 1.0.1
+## What's new in 1.1.0
 
-- The archive and diagnostic report show the SPT version loaded by the game.
-- When a recording references a missing item template, playback, portraits and the gear panel skip that item and its contents. Other gear stays in place. The original files remain unchanged.
-- For distant bots with missing leg motion, the viewer can use locomotion clips from your local game. The recorded path still determines movement.
+- Select a new recording and open **3D Hits**. Choose **Received** or **Dealt**, then select a hit to see the impact and health lost by body part. Drag to rotate and scroll to zoom. Older recordings still play, but lack hit data.
+- Click the star on a raid to add it to **Favorites**. Optional auto cleanup limits the number of regular recordings per profile. It skips favorites and is off by default.
+- Open **Settings** in the archive or press **F1** and select **Settings** during playback to change the interface scale and shot trails.
 
 ## Build from source
 
@@ -37,7 +37,9 @@ From the repository root, replace the example path with your SPT folder.
 .\Build.ps1 -Game 'C:\Games\SPT' -Test
 ```
 
-This writes `dist\RaidReplay.dll` and runs offline checks without installing the plugin. The checks cover recording, seeking, equipment filtering, scene metadata and diagnostics. Visuals and audio still need an in-game check.
+This writes `dist\RaidReplay.dll` and runs offline checks without installing the plugin. The checks cover recording, seeking, 3D hits, favorites, cleanup, equipment filtering, scene metadata and diagnostics. Visuals and audio still need an in-game check.
+
+The archive includes the scene index for 3D Hits. To regenerate `assets\HitCells.bin` from your local game files, run `node tests\Scenes.cjs 'C:\Games\SPT' --cells` before building.
 
 To build, test and install the DLL, run the following commands. Both scripts also accept the `SPT_GAME` environment variable in place of `-Game`.
 

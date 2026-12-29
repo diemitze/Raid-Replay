@@ -114,6 +114,7 @@ namespace RaidReplay
 
         internal static string Map(string key) => ArchiveUI.MapName(key, true);
 
+        internal bool ReportAvailable => report.Available;
         internal string ReportLabel => report.Available
             ? Language.Pick("Показать отчёт", "Show report")
             : Language.Pick("Отчёт недоступен", "Report unavailable");

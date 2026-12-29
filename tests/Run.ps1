@@ -10,11 +10,15 @@ $version=(& dotnet --list-sdks | Select-Object -Last 1)
 if ($version -notmatch '^(\S+) \[(.+)\]') {throw 'Нужен .NET SDK'}
 $csc=Join-Path "$($Matches[2])\$($Matches[1])" 'Roslyn\bincore\csc.dll'
 $files=@('src\Model.cs','src\Language.cs','src\GearLayout.cs','src\KillTimeline.cs','src\Tape.cs','src\Motion.cs','src\SoundTape.cs','src\GrenadeTape.cs','src\ReplayItems.cs','tests\TapeChecks.cs','tests\MotionChecks.cs','tests\ReplayItemChecks.cs') | ForEach-Object {Join-Path $root $_}
+$files+=@('src\LabCylinders.cs','src\ReplaySettings.cs','src\SettingsLanguage.cs','tests\ArchiveChecks.cs') | ForEach-Object {Join-Path $root $_}
+$files+=@('src\HitTape.cs','src\HitCells.cs','tests\HitChecks.cs') | ForEach-Object {Join-Path $root $_}
+$files+=Join-Path $root 'src\TabTransition.cs'
 $refs=Get-ChildItem "$Game\dotnet\*.dll" | Where-Object { $_.Name -match '^(mscorlib|netstandard|System\.)' -and $_.Name -notlike '*.Native.dll' }
 $libs=@("$managed\UnityEngine.CoreModule.dll","$managed\Il2Cppmscorlib.dll","$Game\BepInEx\core\Il2CppInterop.Runtime.dll","$Game\BepInEx\core\Il2CppInterop.Common.dll")
+$libs+="$Game\BepInEx\core\BepInEx.Core.dll","$Game\BepInEx\core\MonoMod.Backports.dll","$Game\BepInEx\core\SemanticVersioning.dll"
 $flags=($refs.FullName + $libs) | ForEach-Object { "-r:$_" }
 Copy-Item -LiteralPath $libs -Destination $dir -Force
-& dotnet $csc -noconfig -nologo -nostdlib -optimize+ -target:exe -nowarn:0649 @flags "-out:$dir\Checks.dll" @files
+& dotnet $csc -noconfig -nologo -nostdlib -optimize+ -target:exe -nowarn:0649 @flags "-resource:$root\assets\HitCells.bin,RaidReplay.HitCells.bin" "-out:$dir\Checks.dll" @files
 if($LASTEXITCODE){throw 'Ошибка сборки тестов'}
 '{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}' | Set-Content -Path "$dir\Checks.runtimeconfig.json" -Encoding ASCII
 & dotnet "$dir\Checks.dll" $dir
@@ -48,6 +52,10 @@ try {
     if($project.Project.PropertyGroup.Version -ne $mod.Name.Version.ToString(3)){throw 'Разные версии проекта и DLL'}
     Write-Output "PASS • SPT $sptVersion, идентификатор ядра и версии библиотек BepInEx и Il2CppInterop"
     if('LateUpdate' -notin $mod.MainModule.GetType('RaidReplay.ReplayLoop').Methods.Name){throw 'Нет цикла записи'}
+    # Interop exposes CaptureScreenshotIntoRenderTexture, but EFT has no native implementation.
+    if ('UnityEngine.ScreenCapture' -in $mod.MainModule.GetTypeReferences().FullName) {
+        throw 'Архив не должен зависеть от захвата экрана Unity'
+    }
     $preview=$mod.MainModule.GetType('RaidReplay.Preview')
     $calls=$preview.Methods.Where({$_.HasBody}).Body.Instructions.Operand | Where-Object {$_ -is [Mono.Cecil.MethodReference]} | ForEach-Object {$_.DeclaringType.FullName+'::'+$_.Name}
     if('MenuPlayerPoser::LateUpdate' -notin $calls -or 'UnityEngine.Transform::SetParent' -in $calls -or $mod.MainModule.GetType('RaidReplay.ArmFit')){throw 'Неверная привязка модели повтора'}
@@ -81,7 +89,7 @@ try {
     $overloads=$gameAsm.MainModule.GetType('EFT.UI.MenuScreen').Methods | Where-Object {$_.Name -eq 'Show' -and $_.Parameters.Count -eq 5}
     if($overloads.Parameters[3].ParameterType.FullName -ne 'EFT.Profile'){throw 'Изменился аргумент профиля'}
     if(!($gameAsm.MainModule.GetType('BetterSource').Methods | Where-Object {$_.Name -eq 'Release' -and !$_.Parameters.Count})){throw 'Нет BetterSource.Release()'}
-    foreach ($asset in 'RaidReplay.Controls.png','RaidReplay.Lucide-LICENSE.txt') {
+    foreach ($asset in 'RaidReplay.Controls.png','RaidReplay.Lucide-LICENSE.txt','RaidReplay.HitCells.bin') {
         if ($asset -notin $mod.MainModule.Resources.Name) {throw "В DLL нет ресурса $asset"}
     }
     $linePoints=0
@@ -91,6 +99,19 @@ try {
     $detachedControllers=0
     $itemFilters=@{}
     $catalogReads=0
+    $ammoReads=0
+    $templateLookups=0
+    $hitHook=@($gameAsm.MainModule.GetType('EFT.Player').Methods | Where-Object Name -eq ApplyDamageInfo)
+    if ($hitHook.Count -ne 1 -or $hitHook[0].IsStatic -or
+        ($hitHook[0].Parameters.ParameterType.FullName -join ',') -ne 'EFT.Ballistics.DamageInfo,EBodyPart,EBodyPartColliderType,System.Single' -or
+        ($hitHook[0].CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'SharedBodyAttribute' })) {
+        throw 'Изменился метод регистрации попадания EFT.Player.ApplyDamageInfo'
+    }
+    $enums=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$managed\PlayerEnums.dll")
+    try {
+        $parts=$enums.MainModule.GetType('EBodyPart').Fields.Where({$_.IsLiteral -and $_.Constant -lt 7}) | Sort-Object Constant
+        if (($parts.Name -join ',') -ne 'Head,Chest,Stomach,LeftArm,RightArm,LeftLeg,RightLeg') { throw 'Изменились номера частей тела' }
+    } finally { $enums.Dispose() }
     $targets=@{
         'EFT.UI.MenuScreen'='Show','TranslateCommand'
         'LocationScene'='Awake'
@@ -134,7 +155,7 @@ try {
     }
     foreach ($t in $bodies) {
         if ($t.FullName -match '^RaidReplay\.(MapCapture|MapFile|MapReadback|MapChecks)' -or 'TestOnly' -in $t.Methods.Name -or 'TestArchiveFrame' -in $t.Methods.Name){throw "Лишний код в сборке $t"}
-        if ($t.FullName -match '^RaidReplay\.(Actor|Gear|RaidInfo|Kill|Frame|Pose|Shot|Cue|Effect|Flight|Flight/Sample|GrenadeTape)$'){
+        if ($t.FullName -match '^RaidReplay\.(Actor|Gear|RaidInfo|Kill|Frame|Pose|Shot|Cue|Effect|Flight|Flight/Sample|GrenadeTape|HitRecord|HitTape)$'){
             foreach($f in $t.Fields) {
                 if ($f.FieldType.FullName -match 'EFT\.|JsonType\.|UnityEngine\.(Transform|Object|GameObject)') {throw "Игровой объект в снимке $f"}
             }
@@ -155,7 +176,7 @@ try {
                        $i.Operand.Name -match '^(CreateGameWorld|LoadMapAndData|SpawnLoot|SaveProfile|SendRaidResult|LocalGameCreate)' -or
                        ($api -match '^EFT\.GameWorld$' -and $i.Operand.Name -match '^(\.ctor|Create|Init|Spawn)')){throw "Запуск игрового рейда $i"}
                 }
-                if($t.FullName -match '^RaidReplay\.(ArchiveUI|Viewer|WorldGraphics|MenuButton|Figure)($|/)' -and $api -match '^EFT\.(InventoryLogic\.|Profile|ItemFactory|IEftSession|GameWorld)'){throw "Доступ интерфейса к инвентарю $i"}
+                if($t.FullName -match '^RaidReplay\.(ArchiveUI|HitView|Viewer|WorldGraphics|MenuButton|Figure)($|/)' -and $api -match '^EFT\.(InventoryLogic\.|Profile|ItemFactory|IEftSession|GameWorld)'){throw "Доступ интерфейса к инвентарю $i"}
                 if($t.FullName -match '^RaidReplay\.(ArchiveItemContext|CharacterPanel)($|/)' -and
                     $api -match '^UnityEngine\.GUI(Layout)?$|^RaidReplay\.ReplayUI$'){throw "Ручная отрисовка меню предмета $i"}
                 if($api -eq 'EFT.InventoryLogic.InventoryController'){
@@ -170,14 +191,19 @@ try {
                 if($api -eq 'RaidReplay.ReplayEquipment' -and $i.Operand.Name -eq 'FilterUnavailable'){
                     $itemFilters[$t.FullName+'::'+$method.Name]=$true
                 }
-                if($api -eq 'EFT.ItemFactory' -and $i.Operand.Name -eq 'get_ItemTemplates' -and
+                $readAmmo=$t.FullName -eq 'RaidReplay.RaidCapture' -and $method.Name -eq 'ReadAmmo'
+                if($readAmmo -and $api -eq 'EFT.ItemFactory' -and $i.Operand.Name -eq 'get_ItemTemplates'){
+                    $ammoReads++
+                } elseif($api -eq 'EFT.ItemFactory' -and $i.Operand.Name -eq 'get_ItemTemplates' -and
                     $t.FullName -eq 'RaidReplay.ReplayEquipment' -and $method.Name -eq 'FilterUnavailable'){
                     $catalogReads++
                 } elseif($api -match '^EFT\.(InventoryLogic\.Stash|IEftSession|ItemFactory)|^System\.Net\.|^UnityEngine\.Networking\.'){
                     throw "Неожиданная операция $i"
                 }
-                if(($api -eq 'JsonType.ItemTemplates' -or $api -like '*Dictionary*<EFT.MongoID,EFT.InventoryLogic.ItemTemplate>') -and
-                    $i.Operand.Name -ne 'ContainsKey'){throw "Недопустимый доступ к каталогу предметов $i"}
+                if($api -eq 'JsonType.ItemTemplates' -or $api -like '*Dictionary*<EFT.MongoID,EFT.InventoryLogic.ItemTemplate>'){
+                    if ($readAmmo -and $i.Operand.Name -eq 'TryGetValue') { $templateLookups++ }
+                    elseif ($i.Operand.Name -ne 'ContainsKey') { throw "Недопустимый доступ к каталогу предметов $i" }
+                }
                 if($api -match '^EFT\.(InventoryLogic\.(InventoryController|InventoryEquipment|Item)|Profile)$' -and $i.Operand.Name -match '^set_'){throw "Изменение игрового предмета $i"}
                 if($i.OpCode.Name -in 'stfld','stsfld' -and $api -match '^EFT\.(InventoryLogic\.|Profile)'){throw "Запись в инвентарь $i"}
                 if($api -eq 'EFT.UI.PlayerModelLoader' -and $i.Operand.Name -eq 'Load'){
@@ -193,6 +219,8 @@ try {
     if($catalogReads -ne 1 -or $itemFilters.Count -ne 2 -or !$itemFilters['RaidReplay.ModelIndex::Descriptor'] -or
         !$itemFilters['RaidReplay.ReplayEquipment::Load']){throw 'Нет проверки шаблонов при чтении моделей и экипировки'}
     Write-Output 'PASS • проверка шаблонов для моделей и экипировки, каталог доступен только для чтения'
+    if ($ammoReads -ne 1 -or $templateLookups -ne 1) { throw 'Не подтверждено чтение патрона' }
+    Write-Output 'PASS • метод попаданий, номера 7 частей тела, чтение шаблона патрона при записи'
     if (!$linePoints){throw 'Не найдена передача точек траектории'}
     Write-Output 'PASS • линии используют SetPosition без SetPositions_Injected'
     if ($previewCalls -ne 1){throw 'Не подтверждён вызов PlayerModelLoader.Load без контроллера инвентаря'}

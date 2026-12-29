@@ -8,6 +8,7 @@ namespace RaidReplay
     {
         const float Row = 66, RailInset = 40, RosterWidth = 311, ListY = 139;
         Vector2 pointer;
+        bool viewSettings;
         float W => Screen.width / Scale;
         float H => Screen.height / Scale;
         float DeckY => H - 113;
@@ -53,6 +54,9 @@ namespace RaidReplay
             return true;
         }
 
+        double? revealStart;
+        bool revealed;
+
         public void Draw()
         {
             // Use one root-space position for this event, before IMGUI pushes the roster clip.
@@ -73,6 +77,15 @@ namespace RaidReplay
                     Text(new Rect(15, H/2 - 30, W - 30, 60), map.Progress, 24, Sand, TextAnchor.MiddleCenter);
                     return;
                 }
+                if (viewSettings)
+                {
+                    Fill(new Rect(0,0,W,H),new Color(0,0,0,.62f));
+                    float x=(W-SettingsUI.Width)/2,y=(H-SettingsUI.Height-64)/2;
+                    new SettingsUI(x,y,settings,true).Playback(ShowReport);
+                    if(Button(new Rect(x+SettingsUI.Width-200,y+SettingsUI.Height+14,200,44),Glyph.Back,Language.Pick("Назад    Esc","Back    Esc"),modal:true))
+                        viewSettings=false;
+                    return;
+                }
                 if (failure != null || !started)
                 {
                     Box(new Rect(W/2 - 411, H/2 - 155, 822, 310), Surface.Panel);
@@ -82,8 +95,8 @@ namespace RaidReplay
                     string status = gear != null ? Language.Pick("Подготовка 3D-модели…", "Preparing 3D model…") : sound?.Loading == true ? Language.Pick("Загрузка звуков EFT", "Loading EFT sounds") :
                         pending > 0 ? Language.Pick("Загрузка бойцов   ", "Loading characters   ") + (visible.Count - pending) + " / " + visible.Count : map.Progress;
                     Label(W/2 - 380, H/2 - 18, 760, 74, failure ?? status, 18, Muted, false, TextAnchor.MiddleCenter, true);
-                    if (failure != null && Button(new Rect(W/2 - 230, H/2 + 72, 220, 45), Glyph.None, Plugin.Log.ReportLabel, modal:true))
-                        ShowReport();
+                    if (failure != null && Button(new Rect(W/2 - 230, H/2 + 72, 220, 45), Glyph.None, Language.Pick("Настройки", "Settings"), modal:true))
+                        viewSettings=true;
                     if (Button(new Rect(W/2 + (failure == null ? -110 : 10), H/2 + 72, 220, 45), Glyph.Archive, Language.Pick("В архив    Esc", "Archive    Esc"), modal:true)) Leave();
                     return;
                 }
@@ -106,6 +119,14 @@ namespace RaidReplay
             }
             finally
             {
+                if (!revealed && Event.current.type == EventType.Repaint)
+                {
+                    double now = Time.unscaledTimeAsDouble;
+                    revealStart ??= now;
+                    float alpha = 1 - TabTransition.Fade(now - revealStart.Value);
+                    if (alpha > 0) ArchiveUI.Black(alpha);
+                    else revealed = true;
+                }
                 GUI.matrix = matrix;
                 GUI.color = color;
                 GUI.contentColor = content;
@@ -353,7 +374,7 @@ namespace RaidReplay
             RowText(Language.Pick("J   /   K   /   ЛКМ по метке", "J   /   K   /   Click marker"),Language.Pick("Перейти за две секунды до убийства", "Jump to two seconds before a kill"));
             RowText("H   /   F1   /   Esc",Language.Pick("Скрыть панели   /   справка   /   вернуться", "Hide panels   /   help   /   back"));
             Text(new Rect(x,y+5,690,39),Language.Pick("Бирюзовый — вы      •      Красный — ЧВК      •      Золотой — остальные", "Teal — you      •      Red — PMCs      •      Gold — others"),16,Muted);
-            if(Button(new Rect(x,modal.yMax-70,240,44),Glyph.None,Plugin.Log.ReportLabel,modal:true))ShowReport();
+            if(Button(new Rect(x,modal.yMax-70,240,44),Glyph.None,Language.Pick("Настройки", "Settings"),modal:true))viewSettings=true;
             if(Button(new Rect(modal.xMax-212,modal.yMax-70,183,44),Glyph.Close,Language.Pick("Понятно", "OK"),true,modal:true))help=false;
         }
     }

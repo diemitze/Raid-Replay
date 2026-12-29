@@ -1,51 +1,36 @@
-using System;
 using System.ComponentModel;
-using BepInEx.Unity.IL2CPP;
 using BepInEx.Configuration;
 
 namespace RaidReplay
 {
-    public sealed partial class Plugin
+    internal static class RecordingConfig
     {
-        // Keep the original section and keys on disk. F12 reads these attributes on each open.
-        static ConfigDescription RecordingSetting(string key, AcceptableValueBase limits = null)
+        internal static (ConfigEntry<int> Hz, ConfigEntry<bool> Record, ConfigEntry<bool> Distant) Bind(ConfigFile file)
         {
-            bool rate = key == "Частота";
-            string title = rate ? Language.Pick(key, "Frame rate") : Language.Pick(key, "Enable recording");
-            string help = rate
-                ? Language.Pick("Кадров в секунду со следующего рейда.", "Frames per second starting with the next raid.")
-                : Language.Pick("Записывать новые рейды. Архив доступен и без записи.",
-                    "Record new raids. The archive is available even when recording is off.");
-            return new ConfigDescription(help, limits, new CategoryAttribute(Language.Pick("Запись", "Recording")),
-                new DisplayNameAttribute(title), new DescriptionAttribute(help));
-        }
-
-        void RefreshSettings()
-        {
-            foreach (var entry in new ConfigEntryBase[] { hz, record })
+            // Consume legacy entries before saving. Keep factory defaults independent of the migrated values.
+            bool save=file.SaveOnConfigSet;
+            file.SaveOnConfigSet=false;
+            try
             {
-                var description = entry.Description;
-                var updated = RecordingSetting(entry.Definition.Key, description.AcceptableValues);
-                Array.Copy(updated.Tags, description.Tags, updated.Tags.Length);
-            }
+                ConfigEntry<T> Setting<T>(string name,string legacy,T initial,ConfigDescription description)
+                {
+                    var current=file.Bind("Recording",name,initial,description);
+                    var previous=file.Bind("Запись",legacy,current.Value);
+                    file.Remove(previous.Definition);
+                    current.Value=previous.Value;
+                    return current;
+                }
 
-            // Configuration Manager caches the visible rows while F12 is open.
-            foreach (var plugin in IL2CPPChainloader.Instance.Plugins.Values)
-            {
-                var manager = plugin.Instance;
-                if (manager == null || manager.GetType().FullName != "ConfigurationManager.ConfigurationManager") continue;
-                var type = manager.GetType();
-                try
-                {
-                    if (type.GetProperty("DisplayingWindow")?.GetValue(manager) is bool open && open)
-                        type.GetMethod("BuildSettingList")?.Invoke(manager, null);
-                }
-                catch (Exception ex)
-                {
-                    Log.LogWarning("Raid Replay | F12 refresh", ex);
-                }
-                break;
+                var hz=Setting("Frame rate","Частота",30,new ConfigDescription(
+                    "Frames per second starting with the next raid.",new AcceptableValueList<int>(20,30,60)));
+                var record=Setting("Enable recording","Включить",true,new ConfigDescription(
+                    "Record new raids. The archive is available even when recording is off."));
+                var distant=Setting("Distant animations","Дальние анимации",true,new ConfigDescription(
+                    "Record animations of distant characters.",null,new BrowsableAttribute(false)));
+                if(save)file.Save();
+                return (hz,record,distant);
             }
+            finally { file.SaveOnConfigSet=save; }
         }
     }
 }

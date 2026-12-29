@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Object=UnityEngine.Object;
 
 namespace RaidReplay
@@ -17,6 +18,10 @@ namespace RaidReplay
         public readonly Material Friend, Rival, Other, Rifle, Amber, Aim;
         RenderTexture target;
         readonly EftVision optics;
+        static readonly Color HitBackground = new Color32(21,25,28,255);
+        CommandBuffer hitFog;
+        Material fogMaterial;
+        bool fogChecked, hitReported;
         int lineCount;
         bool linesDisabled;
 
@@ -116,7 +121,80 @@ namespace RaidReplay
                 catch(Exception cleanup) { Plugin.Log.LogDebug(cleanup.Message); }
             }
         }
-        public void Render(int vision,bool inspect,bool tactical)
+        // The map uses deferred materials. Unity's built-in vertex fog alone
+        // misses those surfaces. EFT ships the distance pass of GlobalFog.
+        void PrepareHitFog()
+        {
+            if (fogChecked) return;
+            fogChecked = true;
+            var shader = Shader.Find("Hidden/GlobalFog");
+            if (!shader || !shader.isSupported)
+            {
+                Plugin.Log.LogWarning("Нет шейдера тумана EFT, используется обычный туман Unity");
+                return;
+            }
+            var material = new Material(shader);
+            materials.Add(material);
+            if (material.passCount < 2) return;
+            // Linear, camera-space depth. Pass 1 uses neither height nor radial distance.
+            material.SetVector("_SceneFogMode", new Vector4((float)FogMode.Linear,0,0,0));
+            material.SetVector("_DistanceParams", new Vector4(HitCells.NearClip,0,0,0));
+            int temp = Shader.PropertyToID("_RaidReplayFogFrame");
+            const BuiltinRenderTextureType frame = BuiltinRenderTextureType.CameraTarget;
+            var buffer = new CommandBuffer { name = "RaidReplay • Туман" };
+            try
+            {
+                buffer.GetTemporaryRT(temp,-1,-1);
+                buffer.Blit(frame,temp,material,1);
+                buffer.Blit(temp,frame);
+                buffer.ReleaseTemporaryRT(temp);
+                Camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, buffer);
+                hitFog = buffer;
+                fogMaterial = material;
+            }
+            catch { buffer.Release(); throw; }
+        }
+
+        public void RenderHit(float fogStart, float fogEnd)
+        {
+            try { PrepareHitFog(); }
+            catch (Exception ex) { Plugin.Log.LogWarning("Туман по глубине кадра недоступен", ex); }
+            bool fog = RenderSettings.fog;
+            var color = RenderSettings.fogColor;
+            var mode = RenderSettings.fogMode;
+            float start = RenderSettings.fogStartDistance, end = RenderSettings.fogEndDistance;
+            try
+            {
+                Camera.nearClipPlane = HitCells.NearClip;
+                Camera.farClipPlane = fogEnd + 1;
+                Camera.allowMSAA = false;
+                RenderSettings.fogColor = HitBackground;
+                RenderSettings.fogMode = FogMode.Linear;
+                RenderSettings.fogStartDistance = fogStart;
+                RenderSettings.fogEndDistance = fogEnd;
+                if (hitFog != null)
+                {
+                    float scale = 1f / (fogEnd - fogStart);
+                    fogMaterial.SetVector("_SceneFogParams",new Vector4(0,0,-scale,fogEnd*scale));
+                }
+                RenderSettings.fog = hitFog == null;
+                Render(0,false,false,true);
+                if (!hitReported)
+                {
+                    hitReported = true;
+                    Plugin.Log.Note($"Hit camera | path={Camera.actualRenderingPath} fog={(hitFog != null ? "depth" : "Unity")} clip={Camera.nearClipPlane:F3}..{Camera.farClipPlane:F1}");
+                }
+            }
+            finally
+            {
+                RenderSettings.fog = fog;
+                RenderSettings.fogMode = mode;
+                RenderSettings.fogColor = color;
+                RenderSettings.fogStartDistance = start;
+                RenderSettings.fogEndDistance = end;
+            }
+        }
+        public void Render(int vision,bool inspect,bool tactical,bool hit=false)
         {
             if(!linesDisabled)
             {
@@ -129,13 +207,13 @@ namespace RaidReplay
                 target=new RenderTexture(Math.Max(Screen.width,1),Math.Max(Screen.height,1),24,RenderTextureFormat.ARGB32);
                 target.name="RaidReplay • кадр"; target.Create(); Camera.targetTexture=target;
             }
-            Camera.backgroundColor=inspect ? new Color32(33,39,41,255)
+            Camera.backgroundColor=hit ? HitBackground : inspect ? new Color32(33,39,41,255)
                 : tactical ? new Color32(76,88,94,255) : new Color32(164,189,207,255);
             key.intensity=tactical || inspect ? 1.25f : .85f;
             fill.intensity=tactical || inspect ? .65f : .36f;
             Camera.cullingMask=tactical ? 1<<Layer : Mask;
             Camera.renderingPath=(tactical && vision!=2) || inspect ? RenderingPath.Forward : RenderingPath.DeferredShading;
-            Camera.depthTextureMode=vision==2 ? DepthTextureMode.Depth : DepthTextureMode.None;
+            Camera.depthTextureMode=vision==2 || hitFog!=null ? DepthTextureMode.Depth : DepthTextureMode.None;
             optics.Set(vision);
             float oldNight=Shader.GetGlobalFloat("_NightVisionOn");
             float oldThermal=Shader.GetGlobalFloat("_ThermalVisionOn");
@@ -154,12 +232,14 @@ namespace RaidReplay
                 if(tactical) QualitySettings.lodBias=oldBias;
             }
         }
-        public void Draw(int vision)
+        public void Draw(int vision, SwipeBlur blur = default)
         {
             if(!target) return;
             var old=GUI.color;
             GUI.color=Color.white;
-            GUI.DrawTexture(new Rect(0,0,Screen.width,Screen.height),target,ScaleMode.StretchToFill,false);
+            var area = new Rect(0,0,Screen.width,Screen.height);
+            GUI.DrawTexture(area,target,ScaleMode.StretchToFill,false);
+            ReplayUI.BlurImage(area, target, ScaleMode.StretchToFill, blur);
             GUI.color=old;
         }
         void ClearTarget()
@@ -169,6 +249,12 @@ namespace RaidReplay
         }
         public void Dispose()
         {
+            if (hitFog != null)
+            {
+                if (Camera) Camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects,hitFog);
+                hitFog.Release();
+                hitFog=null;
+            }
             optics.Dispose();
             ClearTarget();
             if(Root) {Root.SetActive(false); Object.Destroy(Root);}

@@ -18,6 +18,7 @@ namespace RaidReplay
         private readonly Action<RaidInfo> start, finish;
         private readonly Action<Frame> sample;
         private readonly Action<int, Player> visual;
+        private readonly Action<Pose> fillPose;
         private readonly Dictionary<string, Rig> actors = new Dictionary<string, Rig>();
         private readonly List<Pose> deaths = new List<Pose>();
         readonly List<(float start,Player player,Pose pose,PlayerBones bones)> falling = new();
@@ -37,13 +38,14 @@ namespace RaidReplay
         internal float Elapsed => (float)Math.Max(0, Time.timeAsDouble - startTime);
 
         public RaidCapture(Func<int> getHz, Action<RaidInfo> start, Action<Frame> sample,
-            Action<RaidInfo> finish, Action<int, Player> visual, Action<int,PlayerBones> corpseRig)
+            Action<RaidInfo> finish, Action<int, Player> visual, Action<int,PlayerBones> corpseRig, Action<Pose> fillPose)
         {
             this.getHz = getHz;
             this.start = start;
             this.sample = sample;
             this.finish = finish;
             this.visual = visual;
+            this.fillPose = fillPose;
             this.corpseRig=corpseRig;
             try
             {
@@ -67,6 +69,7 @@ namespace RaidReplay
                 }
                 catch (Exception ex) { Report("нет событий смерти", ex); }
                 InstallGrenades();
+                InstallHits();
                 current = this;
             }
             catch
@@ -150,6 +153,7 @@ namespace RaidReplay
                 Hz = hz == 20 || hz == 60 ? hz : 30
             };
             info.LocalActor = Identify(me).Index;
+            if (hitsEnabled) info.Hits = new HitTape(info.LocalActor);
             try { CaptureGear(me.Profile.Inventory?.Equipment); }
             catch (Exception ex) { Report("снаряжение", ex); }
             try
@@ -330,22 +334,25 @@ namespace RaidReplay
                 if (!player || player.Profile?.Id == null || !player.PlayerBones) return;
                 var rig = Identify(player);
                 if (rig.Dead || player.HealthController?.IsAlive == false) return;
-                var hands = player.HandsController;
-                var held = hands ? hands.Item : null;
-                bool refresh = rig.Player != player || !GameThread.Same(held, rig.Held) || hands != rig.Hands;
-                try { refresh = rig.EquipmentChanged(player, frame.Time, refresh) || refresh; }
-                catch (Exception ex) { Report("смена экипировки", ex); }
-                if (refresh)
-                {
-                    if (rig.Player != player) rig.Bind(player);
-                    rig.Held = held;
-                    rig.Hands = hands;
-                    try { visual(rig.Index, player); }
-                    catch (Exception ex) { Report("модель игрока", ex); }
-                }
+                RefreshModel(player, rig, frame.Time);
                 frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor));
             }
             catch (Exception ex) { Report("поза игрока", ex); }
+        }
+
+        private void RefreshModel(Player player, Rig rig, float time)
+        {
+            var hands = player.HandsController;
+            var held = hands ? hands.Item : null;
+            bool refresh = rig.Player != player || !GameThread.Same(held, rig.Held) || hands != rig.Hands;
+            try { refresh = rig.EquipmentChanged(player, time, refresh) || refresh; }
+            catch (Exception ex) { Report("смена экипировки", ex); }
+            if (!refresh) return;
+            if (rig.Player != player) rig.Bind(player);
+            rig.Held = held;
+            rig.Hands = hands;
+            try { visual(rig.Index, player); }
+            catch (Exception ex) { Report("модель игрока", ex); }
         }
 
         private void Death(Player victim, IPlayer attacker, DamageInfo hit, EBodyPart part)

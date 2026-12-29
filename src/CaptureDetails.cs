@@ -39,7 +39,7 @@ namespace RaidReplay
             return "ДИКИЙ";
         }
 
-        private static string BodyPart(EBodyPart part)
+        internal static string BodyPart(EBodyPart part)
         {
             switch (part)
             {

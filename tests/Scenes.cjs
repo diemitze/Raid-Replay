@@ -59,8 +59,15 @@ function metadata(file,full=false) {
     return {b,start,types,objects,scripts,refs,externals};
 }
 const a=metadata('globalgamemanagers.assets',true), scripts=new Map();
+let hasDepthFog=false;
 for(let index=0;index<a.objects;index++){
     let p=a.start+24*index;
+    if(a.types[a.b.readInt32LE(p+20)]===48) {
+        const offset=a.b.readUInt32BE(36)+Number(a.b.readBigInt64LE(p+8));
+        const shader=a.b.subarray(offset,offset+a.b.readUInt32LE(p+16));
+        if(shader.includes('Hidden/GlobalFog') && ['_CameraDepthTexture','_DistanceParams','_SceneFogMode','_SceneFogParams','unity_FogColor'].every(k=>shader.includes(k)))
+            hasDepthFog=true;
+    }
     if(a.types[a.b.readInt32LE(p+20)]!==115) continue;
     const id=a.b.readBigInt64LE(p);
     p=a.b.readUInt32BE(36)+Number(a.b.readBigInt64LE(p+8));
@@ -76,9 +83,12 @@ for(let index=0;index<a.objects;index++){
     assert(type.length>0 && assembly.length>0 && assembly.length<200);
     scripts.set(id,[ns?ns+'.'+type:type,assembly]);
 }
+assert(hasDepthFog,'EFT depth fog shader unavailable');
 const data=fs.readFileSync(project('ReplayMap.cs'),'utf8');
 const excludes=new Set([...data.split('HashSet<string> Exclude=')[1].split('};')[0].matchAll(/"(\w+)"/g)].map(m=>m[1]));
 assert(excludes.has('loot'));
+const cylinders=new Set([...data.split('bool CylindersOnly(string path) =>')[1].split(';')[0].matchAll(/"([^"]+\.unity)"/g)].map(m=>m[1]));
+assert.deepEqual([...cylinders].map(p=>scenes.indexOf(p)),[115,758]);
 const used=new Set();
 for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g)){
     const bytes=read('StreamingAssets/Windows/maps/'+bundle+'.bundle').toString('latin1');
@@ -87,7 +97,7 @@ for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g))
     assert(paths.size>0,bundle);
     let count=0;
     for(const file of paths){
-        if(path.basename(file,'.unity').toLowerCase().split('_').some(v=>excludes.has(v)))continue;
+        if(!cylinders.has(file) && path.basename(file,'.unity').toLowerCase().split('_').some(v=>excludes.has(v)))continue;
         const index=scenes.indexOf(file);
         assert(index>=0,file);
         used.add(index);
@@ -96,6 +106,7 @@ for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g))
     console.log(bundle,count);
 }
 const components=new Map(),unresolved=new Set(),perScene=new Map();
+if(process.argv.includes('--cells')) require('./HitCells.cjs')(root, metadata, used);
 for(const index of used){
     const l=metadata('level'+index);
     perScene.set(index,new Set());
@@ -109,6 +120,7 @@ for(const index of used){
     }
 }
 console.log(used.size,'scene candidates,',components.size,'types, unresolved',unresolved.size,[...unresolved].slice(0,4));
+for(const i of [115,758])assert(perScene.get(i)?.has('EFT.GameTriggers.HandlerExplosion'));
 assert.equal(unresolved.size,0);
 const names=[...components.keys()].sort();
 assert(names.includes('LocationScene') && names.length>60 && names.length<=256);

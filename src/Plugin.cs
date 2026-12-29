@@ -19,12 +19,13 @@ namespace RaidReplay
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class Plugin : BepInEx.Unity.IL2CPP.BasePlugin
     {
-        internal const string Version = "1.0.1";
+        internal const string Version = "1.1.0";
         internal const string SptCoreId = "com.sptushonka.core";
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
         internal static ConfigEntry<bool> Distant;
         ConfigEntry<bool> record;
+        ReplaySettings settings;
         string home;
         static string profile="local";
         RaidCapture capture;
@@ -51,12 +52,9 @@ namespace RaidReplay
             try
             {
                 Log.Note("Loading plugin");
-                // Preserve the saved value, including false, without publishing a control in F12.
-                Distant=Config.Bind("Запись","Дальние анимации",true,
-                    new ConfigDescription("", null, new System.ComponentModel.BrowsableAttribute(false)));
+                (hz,record,Distant)=RecordingConfig.Bind(Config);
                 Language.Update(System.Globalization.CultureInfo.CurrentUICulture.Name);
-                hz=Config.Bind("Запись","Частота",30,RecordingSetting("Частота", new AcceptableValueList<int>(20,30,60)));
-                record=Config.Bind("Запись","Включить",true,RecordingSetting("Включить"));
+                settings=new ReplaySettings(Config,record,hz);
                 hooks=new Harmony("local.raidreplay.preview");
                 try { MenuButton.Install(hooks); archiveEnabled=true; }
                 catch(Exception ex){ Log.LogError("Архив отключён, запись остаётся доступной", ex); }
@@ -70,9 +68,9 @@ namespace RaidReplay
                     typeof(EFT.Expansions.ExpansionsPlayerInfo),typeof(EFT.GameModeDescriptor),typeof(EFT.Profile),
                     typeof(EFT.SeasonalRewards.SeasonalRewardController)}),
                     postfix:new HarmonyMethod(typeof(Plugin),nameof(MenuShown)));
-                archive=new ArchiveUI(()=>Storage().All(),(r,k)=>Open(r,null,k),r=>Storage().Delete(r),()=>hz.Value,n=>hz.Value=n,
-                    r=>Storage().Folder(r));
-                capture=new RaidCapture(()=>record.Value ? hz.Value : 0,Begin,Sample,End,(i,p)=>visuals?.Add(i,p),(i,p)=>visuals?.BindCorpse(i,p));
+                archive=new ArchiveUI(Storage,(r,k)=>Open(r,null,k),settings);
+                capture=new RaidCapture(()=>settings.RecordingHz,Begin,Sample,End,(i,p)=>visuals?.Add(i,p),
+                    (i,p)=>visuals?.BindCorpse(i,p),p=>visuals?.Fill(p));
                 ReplayLoop.Owner=this;
                 AddComponent<ReplayLoop>();
                 ready=true;
@@ -98,6 +96,15 @@ namespace RaidReplay
             archive.Close();
             recording=Storage();
             string folder=recording.Folder(info);
+            if(settings.AutoClean.Value)
+            {
+                try
+                {
+                    int removed=recording.TrimForNext(settings.Limit.Value);
+                    if(removed>0)Log.Note($"Auto cleanup | removed={removed}");
+                }
+                catch(Exception e){Log.LogWarning("Автоочистка архива",e);}
+            }
             tape=new TapeWriter(folder);
             visuals=new ModelCapture(folder,info);
             if(soundEnabled) effects=new EffectCapture(()=>capture.Elapsed);
@@ -143,6 +150,15 @@ namespace RaidReplay
                 Log.LogInfo($"Гранаты • записано {info.Grenades.Flights.Count} • срабатываний {info.Grenades.Flights.FindAll(g=>g.Detonated).Count}");
             }
             catch(Exception e){Log.LogWarning("Не удалось сохранить гранаты", e);}
+            try
+            {
+                if(info.Hits!=null)
+                {
+                    info.Hits.Save(recording.Folder(info));
+                    Log.LogInfo($"Попадания • всего {info.Hits.Events.Count} • по игроку {info.Hits.Incoming}");
+                }
+            }
+            catch(Exception e){Log.LogWarning("Не удалось сохранить попадания", e);}
             Library.Commit(recording.Folder(info),info);
             Log.LogInfo($"Записано • {ReplayLog.Map(info.Map)} • {saved.Frames} кадров • {info.Actors.Count} участников • {info.Shots.Count} выстрелов • {info.Result} • пропусков очереди {dropped}");
         }
@@ -152,7 +168,7 @@ namespace RaidReplay
             Log.Note($"Open replay | map={ReplayLog.Map(info.Map)} format={info.Version} Hz={info.Hz} duration={info.Duration:F2} actors={info.Actors.Count} killIndex={kill}");
             map ??= new ReplayMap();
             Log.BeginReplay();
-            try { viewer=new Viewer(Storage(),map,info,gear,kill); }
+            try { viewer=new Viewer(Storage(),map,info,gear,settings,kill); }
             catch { Log.EndReplay();throw; }
             archive.Suspend();
         }
@@ -171,11 +187,12 @@ namespace RaidReplay
             {
                 capture.Update();
                 if(capture.Active || !archiveEnabled)return;
+                ReplayUI.ScalePercent=settings.Zoom.Value;
                 if (Time.unscaledTime >= languageCheck)
                 {
                     languageCheck = Time.unscaledTime + 1;
                     var culture = EFT.LocalizationManager.Instance?.Culture;
-                    if(culture!=null && Language.Update(culture)) RefreshSettings();
+                    if(culture!=null) Language.Update(culture);
                 }
                 if(viewer!=null)
                 {

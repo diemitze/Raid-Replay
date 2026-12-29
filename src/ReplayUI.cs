@@ -10,7 +10,7 @@ namespace RaidReplay
     {
         None = -1, Play, Pause, Camera, Layers, Eye, Keys, Archive, Close,
         Person, People, Skull, Mouse, Sound, Silent, Back, Next,
-        Plus, Minus, Delete, Diamond, Map, Alert, Down, Aperture
+        Plus, Minus, Delete, Diamond, Map, Alert, Down, Aperture, Star
     }
 
     internal enum Surface { Panel, Header, Card, Hot, Active, Solid, Tag, Bubble, Modal, Danger }
@@ -24,11 +24,16 @@ namespace RaidReplay
         public static readonly Color32 Gold = new Color32(233, 196, 103, 255);
         public static readonly Color32 Red = new Color32(242, 108, 72, 255);
         public static readonly Color32 Line = new Color32(185, 202, 206, 54);
-        static Texture2D icons, background, tab, activeTab, matte, light, stripe, shade, booth;
+        static Texture2D icons, background, tab, activeTab, matte, light, stripe, shade, booth, star, softLeft, softRight;
         static Font fallback;
         static GUIStyle style;
         static readonly GUIContent caption = new GUIContent();
-        public static float Scale => Mathf.Max(.1f, Mathf.Min(Screen.width / 1800f, Screen.height / 970f));
+        internal static SwipeBlur PageBlur;
+        internal static float PageX;
+        static bool OffScreen(Rect pixels) => PageBlur.Count > 1 &&
+            (PageX + pixels.xMax < -PageBlur.Radius || PageX + pixels.xMin > Screen.width + PageBlur.Radius);
+        public static int ScalePercent = 100;
+        public static float Scale => Mathf.Max(.1f, Mathf.Min(Screen.width / 1800f, Screen.height / 970f) * (ScalePercent * .01f));
         public static Rect Pixels(Rect r)
         {
             float s = Scale;
@@ -108,7 +113,7 @@ namespace RaidReplay
 
         public static void Release()
         {
-            foreach (var t in new[] { icons, background, tab, activeTab, matte, light, stripe, shade, booth })
+            foreach (var t in new[] { icons, background, tab, activeTab, matte, light, stripe, shade, booth, star, softLeft, softRight })
                 if (t) Object.Destroy(t);
             if (fallback) Object.Destroy(fallback);
             style = null;
@@ -120,7 +125,59 @@ namespace RaidReplay
             GUI.DrawTexture(Pixels(rect), image, crop ? ScaleMode.ScaleAndCrop : ScaleMode.StretchToFill,
                 true, 0, tint, 0, 0);
         }
-        public static void Fill(Rect rect, Color tint) => Picture(rect, Texture2D.whiteTexture, tint);
+
+        // Blend existing page images only. No screen readback or camera capture.
+        public static void MovingPicture(Rect rect, Texture image, ScaleMode mode)
+        {
+            if (Event.current.type != EventType.Repaint || rect.width <= 0 || rect.height <= 0) return;
+            var area = Pixels(rect);
+            if (OffScreen(area)) return;
+            GUI.DrawTexture(area, image, mode, true, 0, Color.white, 0, 0);
+            BlurImage(area, image, mode, PageBlur);
+        }
+
+        internal static void BlurImage(Rect area, Texture image, ScaleMode mode, SwipeBlur blur)
+        {
+            float x = area.x;
+            for (int i = 1; i < blur.Count; i++)
+            {
+                area.x = x + SwipeBlur.Shift(i);
+                GUI.DrawTexture(area, image, mode, true, 0, new Color(1, 1, 1, blur.OverlayAlpha(i)), 0, 0);
+            }
+        }
+
+        public static void Fill(Rect rect, Color tint)
+        {
+            if (PageBlur.Count == 1 || rect.height < 6)
+            {
+                Picture(rect, Texture2D.whiteTexture, tint);
+                return;
+            }
+            if (Event.current.type != EventType.Repaint || rect.width <= 0) return;
+            var area = Pixels(rect);
+            if (OffScreen(area)) return;
+            float radius = Mathf.Min(Mathf.Round(PageBlur.Radius), Mathf.Floor(area.width / 2));
+            if (radius < 1)
+            {
+                GUI.DrawTexture(area, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, tint, 0, 0);
+                return;
+            }
+            // Integrate the triangle filter at each vertical edge, leaving the
+            // uniform interior single-pass even for a full-width panel.
+            if (!softLeft || !softRight)
+            {
+                static Color Ramp(float u) => new Color(1,1,1, u < .5f ? 2*u*u : 1-2*(1-u)*(1-u));
+                softLeft = Pattern("SwipeLeft", 32, 2, (u, v) => Ramp(u));
+                softRight = Pattern("SwipeRight", 32, 2, (u, v) => Ramp(1-u));
+            }
+            var edge = new Rect(area.x - radius, area.y, 2 * radius, area.height);
+            GUI.DrawTexture(edge, softLeft, ScaleMode.StretchToFill, true, 0, tint, 0, 0);
+            edge.x = area.xMax - radius;
+            GUI.DrawTexture(edge, softRight, ScaleMode.StretchToFill, true, 0, tint, 0, 0);
+            area.x += radius;
+            area.width -= 2 * radius;
+            if (area.width > 0) GUI.DrawTexture(area, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, tint, 0, 0);
+        }
         public static void Frame(Rect rect, Color tint)
         {
             if (Event.current.type != EventType.Repaint) return;
@@ -158,6 +215,17 @@ namespace RaidReplay
         public static void Icon(Glyph glyph, float x, float centerY, float size, Color tint)
         {
             if (glyph == Glyph.None || Event.current.type != EventType.Repaint) return;
+            if (glyph == Glyph.Star)
+            {
+                if (!star) star = Pattern("Star", 64, 64, (u,v) => {
+                    float x=u-.5f, y=.54f-v;
+                    float angle=Mathf.Abs(Mathf.Repeat(Mathf.Atan2(x,y)+Mathf.PI/5,2*Mathf.PI/5)-Mathf.PI/5);
+                    float edge=Mathf.Sqrt(x*x+y*y)*(Mathf.Cos(angle)+2.25f*Mathf.Sin(angle));
+                    return new Color(1,1,1,Mathf.Clamp01((.515f-edge)*32));
+                });
+                DrawSprite(Pixels(new Rect(x, centerY-size/2, size, size)), star, new Rect(0,0,1,1), tint);
+                return;
+            }
             if (!icons)
             {
                 using (var stream = typeof(ReplayUI).Assembly.GetManifestResourceStream("RaidReplay.Controls.png"))
@@ -168,11 +236,26 @@ namespace RaidReplay
                 }
             }
             int i = (int)glyph;
+            DrawSprite(Pixels(new Rect(x, centerY - size / 2, size, size)), icons,
+                new Rect(i % 8 / 8f, (2 - i / 8) / 3f, 1 / 8f, 1 / 3f), tint);
+        }
+
+        internal static void DrawSprite(Rect area, Texture image, Rect uv, Color tint)
+        {
+            if (OffScreen(area)) return;
             var old = GUI.color;
-            GUI.color = tint;
-            GUI.DrawTextureWithTexCoords(Pixels(new Rect(x, centerY - size / 2, size, size)), icons,
-                new Rect(i % 8 / 8f, (2 - i / 8) / 3f, 1 / 8f, 1 / 3f));
-            GUI.color = old;
+            float x = area.x, alpha = tint.a;
+            try
+            {
+                for (int i = 0; i < PageBlur.Count; i++)
+                {
+                    area.x = x + SwipeBlur.Shift(i);
+                    tint.a = alpha * PageBlur.GlyphAlpha(i);
+                    GUI.color = tint;
+                    GUI.DrawTextureWithTexCoords(area, image, uv);
+                }
+            }
+            finally { GUI.color = old; }
         }
 
         static void Format(int size, bool bold, bool wrap = false)
@@ -200,10 +283,23 @@ namespace RaidReplay
             bool bold = false, TextAnchor align = TextAnchor.MiddleLeft, bool wrap = false)
         {
             if (Event.current.type != EventType.Repaint || w <= 0 || string.IsNullOrEmpty(text)) return;
+            var area = Pixels(new Rect(x, y, w, h));
+            if (OffScreen(area)) return;
             Format(size, bold, wrap);
             style.alignment = align;
-            style.normal.textColor = color;
-            GUI.Label(Pixels(new Rect(x, y, w, h)), text, style);
+            float left = area.x, alpha = color.a;
+            var normal = style.normal;
+            caption.text = text;
+            for (int i = 0; i < PageBlur.Count; i++)
+            {
+                area.x = left + SwipeBlur.Shift(i);
+                if (i == 0 || (i & 1) != 0)
+                {
+                    color.a = alpha * PageBlur.GlyphAlpha(i);
+                    normal.textColor = color;
+                }
+                GUI.Label(area, caption, style);
+            }
         }
 
         public static void Control(Rect r, Glyph glyph, string title, bool hot, Surface normal = Surface.Card,

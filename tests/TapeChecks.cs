@@ -484,6 +484,11 @@ namespace RaidReplay
                 File.ReadAllText(Path.Combine(dir,"raid.json")), Library.Settings);
             Check(info.Id==Path.GetFileName(dir),"Unexpected recording ID");
             var models=CheckModels(dir);
+            var hits = HitTape.Load(dir, info);
+            if (hits != null)
+                foreach (var hit in hits.Events)
+                    Check(hit.Pose == null || models.Contains(hit.Pose.ModelId), "Hit model ID");
+            Console.WriteLine(hits == null ? "No hit data" : $"Hits {hits.Events.Count}, received {hits.Incoming}");
             int doors=CheckDoors(dir);
             Check(info.LocalActor>=0 && info.LocalActor<info.Actors.Count && info.Actors.TrueForAll(a=>a!=null),"Local actor");
             Check(info.Hz is 20 or 30 or 60,"Frame rate");
@@ -492,6 +497,24 @@ namespace RaidReplay
                 foreach(var pair in info.HandProps)
                     Check(models.Contains(pair.Key) && GrenadeTape.Allowed(pair.Value),"Hand prop link");
             using var reader = new TapeReader(dir);
+            if (hits != null)
+            {
+                int pairs = 0;
+                foreach (var hit in hits.Events)
+                {
+                    int source = HitTape.ShooterIndex(info,hit);
+                    reader.Seek(hit.Time,out var a,out var b,out var blend);
+                    var frame = blend < .5f ? a : b;
+                    var shooter = frame.Poses.Find(p=>p.Actor==source && p.Alive && p.ModelId>=0 && p.BonePositions?.Length>=29);
+                    if (shooter == null || hit.Pose == null || source == hit.Victim || Math.Abs(frame.Time-hit.Time)>.25f) continue;
+                    pairs++;
+                    var p = hit.Pose.Position;
+                    var q = shooter.Position;
+                    float range = MathF.Sqrt((q.x-p.x)*(q.x-p.x)+(q.y-p.y)*(q.y-p.y)+(q.z-p.z)*(q.z-p.z));
+                    Console.WriteLine($"Hit {hit.Time:F2} • pair {range:F1} m, model {hit.Pose.ModelId}, attacker model {shooter.ModelId}");
+                }
+                Console.WriteLine($"Verified pairs {pairs}/{hits.Events.Count}");
+            }
             var read = typeof(TapeReader).GetMethod("Read",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var index = (System.Collections.ICollection)typeof(TapeReader).GetField("index",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(reader);
             var motion=new MotionIndex(info.LocalActor);
@@ -612,6 +635,8 @@ namespace RaidReplay
                 string root = Path.Combine(Path.GetFullPath(args[0]),"tape-"+Guid.NewGuid().ToString("N"));
                 var warnings = new List<string>();
                 var lib = new Library(Path.Combine(root,"archive"),warnings.Add);
+                ArchiveChecks(root);
+                HitChecks(root);
                 ReplayItemChecks();
                 MotionChecks(root);
                 PlaybackChecks();

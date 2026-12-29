@@ -8,7 +8,7 @@ using System.Runtime.Loader;
 // Standalone metadata smoke test. Never invoke a Unity method or install a patch.
 static class UnityCheck
 {
-    const string ExpectedVersion = "1.0.1";
+    const string ExpectedVersion = "1.1.0";
     const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     static void Require(bool ok, string detail)
     {
@@ -130,9 +130,14 @@ static class UnityCheck
         }
         catch(TargetInvocationException ex) when(ex.InnerException is InvalidOperationException) {}
         var visual=mod.GetType("RaidReplay.ReplayMap",true).GetMethod("IsVisual",Static);
+        Require(scenes.ContainsKey(115) && scenes.ContainsKey(758) &&
+            (bool)visual.Invoke(null,new object[]{"Assets/Content/Locations/Laboratory/Laboratory_DesignStuff.unity"}) &&
+            (bool)visual.Invoke(null,new object[]{"Assets/Content/Locations/Laboratory_Event/Laboratory_Event_DesignStuff.unity"}),
+            "Lab cylinders missing");
         bool Included(string name) => (bool)visual.Invoke(null,new object[]{"Assets/Content/Locations/Test/"+name+".unity"});
         Require(Included("Factory_Rework_Basement") && !Included("Factory_Rework_AI") &&
-            !Included("Terminal_Scripts") && !Included("Icebreaker_cutscene_01") && !Included("Test_Loot"), "Scene filter");
+            !Included("Terminal_Scripts") && !Included("Icebreaker_cutscene_01") && !Included("Test_Loot") &&
+            !Included("Laboratory_DesignStuff") && !Included("Test_DesignStuff"), "Scene filter");
         Console.WriteLine($"PASS • DLL loaded offline, {types.Length} types, {scenes.Count} scene records, {methods.Count} lifecycle methods. Unknown scene rejected.");
     }
 }

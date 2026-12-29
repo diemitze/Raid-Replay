@@ -10,35 +10,33 @@ namespace RaidReplay
     // The native character panel owns a detached copy of the selected recording.
     internal sealed partial class ArchiveUI : IDisposable
     {
-        readonly Func<List<RaidInfo>> list;
+        readonly Func<Library> storage;
+        Library library;
         readonly Action<RaidInfo, int> play;
-        readonly Action<RaidInfo> delete;
-        readonly Func<RaidInfo, string> folder;
-        readonly Func<int> getHz;
-        readonly Action<int> setHz;
+        readonly ReplaySettings settings;
         readonly MenuButton menu;
         readonly string versionLabel = $"SPT {Plugin.Log.SptVersion}    |    RAID REPLAY {Plugin.Version}";
-        readonly List<RaidInfo> raids = new List<RaidInfo>();
+        readonly List<RaidInfo> all = new(), favorites = new();
+        List<RaidInfo> raids => favoritesOnly ? favorites : all;
         readonly Dictionary<string, Texture2D> images = new Dictionary<string, Texture2D>();
         readonly Scroller history = new Scroller(), kills = new Scroller();
-        readonly int[] rates = { 20, 30, 60 };
-        RaidInfo selected, pendingDelete;
+        RaidInfo selected;
+        RaidInfo[] pendingDelete;
         string error;
-        int hz, lastFrame;
+        int lastFrame;
         float noticeUntil;
-        bool interactive, escapeHeld, gear, oldestFirst;
+        Page page;
+        TabTransition tabs;
+        bool interactive, escapeHeld, oldestFirst, favoritesOnly, settingsOpen;
+        bool ModalOpen => error != null || pendingDelete != null;
 
         public bool Open { get; private set; }
 
-        public ArchiveUI(Func<List<RaidInfo>> list, Action<RaidInfo, int> play, Action<RaidInfo> delete,
-            Func<int> getHz, Action<int> setHz, Func<RaidInfo, string> folder)
+        public ArchiveUI(Func<Library> storage, Action<RaidInfo, int> play, ReplaySettings settings)
         {
-            this.folder = folder;
-            this.list = list;
+            this.storage = storage;
             this.play = play;
-            this.delete = delete;
-            this.getHz = getHz;
-            this.setHz = setHz;
+            this.settings = settings;
             menu = new MenuButton(Show);
         }
 
@@ -58,28 +56,55 @@ namespace RaidReplay
             lastFrame = Time.frameCount;
             Try(() =>
             {
-                hz = getHz();
+                library = storage();
                 Reload(0);
-                Plugin.Log.Note($"Archive loaded | recordings={raids.Count} Hz={hz}");
+                Plugin.Log.Note($"Archive loaded | recordings={all.Count} Hz={settings.Hz.Value}");
             });
         }
 
         void Reload(int index)
         {
-            var items = list();
-            raids.Clear();
-            if (items != null)
-                foreach (var item in items) if (item != null) raids.Add(item);
-            raids.Sort((a, b) => oldestFirst ? a.Ended.CompareTo(b.Ended) : b.Ended.CompareTo(a.Ended));
+            all.Clear();
+            favorites.Clear();
+            var keepPage = page;
+            Select(null);
+            all.AddRange(library.All());
+            if (oldestFirst) all.Reverse();
+            RebuildFavorites();
+            page = keepPage;
             Select(raids.Count == 0 ? null : raids[Mathf.Clamp(index, 0, raids.Count - 1)]);
+        }
+
+        void RebuildFavorites()
+        {
+            favorites.Clear();
+            foreach (var raid in all) if (raid.Favorite) favorites.Add(raid);
+        }
+
+        void Filter(bool onlyStars)
+        {
+            if (favoritesOnly == onlyStars) return;
+            favoritesOnly = onlyStars;
+            history.Offset = 0;
+            if (selected == null || !raids.Contains(selected))
+                Select(raids.Count == 0 ? null : raids[0]);
+        }
+
+        void ToggleFavorite(RaidInfo item)
+        {
+            int index = raids.IndexOf(item);
+            library.SetFavorite(item, !item.Favorite);
+            RebuildFavorites();
+            if (favoritesOnly && selected == item && !item.Favorite)
+                Select(raids.Count == 0 ? null : raids[Math.Min(index, raids.Count - 1)]);
         }
 
         void Select(RaidInfo item)
         {
             selected = item;
-            if (item == null) gear = false;
+            if (item == null) page = Page.History;
             kills.Offset = 0;
-            PrepareCharacter(item);
+            PrepareCharacter(settingsOpen ? null : item);
         }
 
         void Try(Action action)
@@ -99,13 +124,19 @@ namespace RaidReplay
                 menu.Update();
                 return;
             }
+            if (AdvanceTransition())
+            {
+                lastFrame = Time.frameCount;
+                return;
+            }
             bool resumed = lastFrame + 1 < Time.frameCount;
             if (resumed) menu.SetBackground(true);
-            portrait.Update();
-            Try(() => character.Update(error == null && pendingDelete == null));
+            // Both previews use the same Unity layer. Keep the old image until it slides
+            // off screen and start loading a new 3D location only after the swipe.
+            if (VisiblePage == Page.History && !(tabs.Active && tabs.Previous == Page.Hits)) portrait.Update();
+            if (VisiblePage == Page.Hits && !tabs.Active) hitView.Update();
+            Try(() => character.Update(VisiblePage == Page.Gear && !tabs.Active && !Switching && !ModalOpen));
             escapeHeld = (resumed || escapeHeld) && Input.GetKey(KeyCode.Escape);
-            if (error == null && (resumed || Time.frameCount % 60 == 0))
-                Try(() => hz = getHz());
             lastFrame = Time.frameCount;
         }
 
@@ -113,11 +144,15 @@ namespace RaidReplay
         {
             if (!Open) return;
             Open = false;
+            CancelTransitions();
             Select(null);
             menu.UnblockMenu();
             pendingDelete = null;
             error = null;
-            raids.Clear();
+            all.Clear();
+            favorites.Clear();
+            library = null;
+            favoritesOnly = settingsOpen = false;
             history.Offset = 0;
             foreach (var texture in images.Values) if (texture) Object.Destroy(texture);
             images.Clear();
@@ -131,18 +166,20 @@ namespace RaidReplay
 
         void Back()
         {
-            if (character.Back()) return;
-            else if (error != null) error = null;
+            if (Switching) return;
+            if (error != null) error = null;
             else if (pendingDelete != null) pendingDelete = null;
-            else if (gear) GearTab(false);
+            else if (settingsOpen) SettingsTab(false);
+            else if (character.Back()) return;
+            else if (page != Page.History) SelectPage(Page.History);
             else Close();
         }
 
-        void GearTab(bool value)
+        void SettingsTab(bool value) => SwitchTo(value ? Page.Settings : page);
+
+        void SelectPage(Page value)
         {
-            if (gear == value || selected == null) return;
-            gear = value;
-            PrepareCharacter(selected);
+            if (value == Page.History || selected != null) SwitchTo(value);
         }
 
         static Rect ArchiveBounds()
@@ -185,34 +222,27 @@ namespace RaidReplay
                 GUI.enabled = true;
                 GUI.contentColor = GUI.color = Color.white;
                 GUI.matrix = Matrix4x4.identity;
-                var bounds = ArchiveBounds();
-                interactive = error == null && pendingDelete == null;
-                Header(Screen.width / Scale, Screen.height / Scale);
+                if (blackShown) return;
+                // The map follows its page, but the tab buttons keep the same hit boxes and IDs.
+                int oldX = tabs.Active ? tabs.OutgoingX(slideX, Screen.width) : 0;
+                if (VisiblePage == Page.Hits) hitView.Draw(slideX, tabs.Blur);
+                else if (tabs.Active && tabs.Previous == Page.Hits) hitView.Draw(oldX, tabs.Blur);
+                interactive = !ModalOpen && !Switching;
+                Header(Screen.width / Scale);
                 if (!Open) return;
-                if (interactive && !gear && selected != null && ev.type == EventType.KeyDown &&
+                interactive = !ModalOpen && !tabs.Active && !Switching;
+                if (interactive && !settingsOpen && page == Page.History && selected != null && ev.type == EventType.KeyDown &&
                     (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter))
                 {
                     ev.Use();
-                    Try(() => play(selected, -1));
+                    Watch(selected, -1);
                     return;
                 }
-                var area = Pixels(bounds);
-                origin = area.position;
-                GUI.BeginGroup(area);
-                try
-                {
-                    if (gear) Character(CharacterRect(bounds));
-                    else
-                    {
-                        History(new Rect(0, 0, 595, bounds.height));
-                        if (selected == null) Empty(new Rect(611, 0, bounds.width-611, bounds.height));
-                        else Profile(new Rect(611, 0, bounds.width-1170, bounds.height));
-                    }
-                    if (selected != null) Details(DetailsRect(bounds), selected);
-                }
-                finally { GUI.EndGroup(); }
+                if (tabs.Active && ev.type == EventType.Repaint)
+                    DrawPage(tabs.Previous, oldX);
+                DrawPage(VisiblePage, slideX);
                 interactive = true;
-                if (error != null || pendingDelete != null)
+                if (ModalOpen)
                 {
                     character.CloseWindows();
                     Modal(new Rect(0, 0, Screen.width / Scale, Screen.height / Scale));
@@ -220,6 +250,7 @@ namespace RaidReplay
             }
             finally
             {
+                DrawWatchFade();
                 GUI.enabled = enabled;
                 GUI.depth = depth;
                 GUI.matrix = matrix;
@@ -228,44 +259,104 @@ namespace RaidReplay
             }
         }
 
-        void Header(float width, float height)
+        void DrawPage(Page shown, int x)
+        {
+            GUI.BeginGroup(new Rect(x, 0, Screen.width, Screen.height));
+            var oldBlur = PageBlur;
+            float oldX = PageX;
+            try
+            {
+                PageBlur = Event.current.type == EventType.Repaint ? tabs.Blur : default;
+                PageX = x;
+                Footer(Screen.width / Scale, Screen.height / Scale, shown);
+                var bounds = shown == Page.Hits
+                    ? new Rect(0, 0, Screen.width / Scale, Screen.height / Scale) : ArchiveBounds();
+                var area = Pixels(bounds);
+                origin = area.position + Vector2.right * x;
+                PageX = origin.x;
+                GUI.BeginGroup(area);
+                try
+                {
+                    if (shown == Page.Settings) DrawSettings(new Rect(0, 0, bounds.width, bounds.height));
+                    else if (shown == Page.Hits) DrawHits(bounds);
+                    else if (shown == Page.Gear) Character(CharacterRect(bounds));
+                    else
+                    {
+                        History(new Rect(0, 0, 595, bounds.height));
+                        if (selected == null) Empty(new Rect(611, 0, bounds.width-611, bounds.height));
+                        else Profile(new Rect(611, 0, bounds.width-1170, bounds.height));
+                    }
+                    if ((shown == Page.History || shown == Page.Gear) && selected != null)
+                        Details(DetailsRect(bounds), selected, shown);
+                }
+                finally { GUI.EndGroup(); }
+            }
+            finally
+            {
+                PageBlur = oldBlur;
+                PageX = oldX;
+                GUI.EndGroup();
+            }
+        }
+
+        void Header(float width)
         {
             Fill(new Rect(0, 0, width, 51), new Color32(2, 5, 8, 92));
             Fill(new Rect(0, 50, width, 1.5f), Line);
+            Rect TabRect(float index) => new Rect(32 + 234 * index, 10, 232, 31);
+            if (!settingsOpen && Event.current.type == EventType.Repaint)
+            {
+                var marker = TabRect(tabs.Active ? tabs.Marker : (int)page);
+                Fill(new Rect(marker.x, 48, marker.width, 2), Gold);
+            }
             bool Section(int index, Glyph glyph, string title, bool active)
             {
-                var rect = new Rect(32 + 234 * index, 10, 232, 31);
+                var rect = TabRect(index);
                 bool enabled = index == 0 || selected != null;
                 Tab(rect, glyph, title, active, Hot(rect), enabled);
                 return enabled && Clicked(rect);
             }
-            if (Section(0, Glyph.Archive, Language.Pick("АРХИВ РЕЙДОВ", "RAID ARCHIVE"), !gear)) GearTab(false);
-            if (Section(1, Glyph.Person, Language.Pick("СНАРЯЖЕНИЕ", "GEAR"), gear)) GearTab(true);
-            if (Section(2, Glyph.Camera, Language.Pick("ПРОСМОТР", "REPLAY"), false)) Try(() => play(selected, -1));
+            if (Section(0, Glyph.Archive, Language.Pick("АРХИВ РЕЙДОВ", "RAID ARCHIVE"), !settingsOpen && page == Page.History)) SelectPage(Page.History);
+            if (Section(1, Glyph.Person, Language.Pick("СНАРЯЖЕНИЕ", "GEAR"), !settingsOpen && page == Page.Gear)) SelectPage(Page.Gear);
+            if (Section(2, Glyph.Aperture, Language.Pick("ПОПАДАНИЯ 3D", "3D HITS"), !settingsOpen && page == Page.Hits)) SelectPage(Page.Hits);
             var back = new Rect(width - 193, 0, 142, 50);
             Label(back.x, 0, back.width, 50, Language.Pick("НАЗАД", "BACK"), 26, Hot(back) ? Gold : White, false, TextAnchor.MiddleCenter);
             if (Clicked(back)) Back();
+            if (page == Page.Hits && !settingsOpen && selected != null)
+            {
+                Label(753, 0, width-1145, 50, MapName(Location(selected))+"    /    "+Ended(selected),
+                    17, Sand, false, TextAnchor.MiddleCenter);
+                if (Button(new Rect(width-368, 6, 159, 38), Glyph.Play, Language.Pick("СМОТРЕТЬ","WATCH"), Surface.Solid))
+                {
+                    Watch(selected, -1);
+                }
+            }
+        }
+
+        void Footer(float width, float height, Page shown)
+        {
+            if (shown == Page.Hits)
+            {
+                if (Button(new Rect(width-217, height-57, 193, 40), Glyph.None, Language.Pick("НАСТРОЙКИ","SETTINGS")))
+                    SettingsTab(true);
+                return;
+            }
 
             float y = height - 75;
             Fill(new Rect(0, y, width, 75), new Color32(25, 27, 28, 132));
             Fill(new Rect(0, y, width, 1.5f), Line);
             Label(32, y, 348, 75, versionLabel, 16, new Color32(128, 141, 145, 255));
-            if (Button(new Rect(380, y+18, 194, 39), Glyph.None, Plugin.Log.ReportLabel)) Plugin.Log.ShowReport();
-            Label(590, y, width - 1140, 75, Plugin.Log.Location, 15, Muted);
-            Label(width - 543, y, 329, 75, Language.Pick("ЧАСТОТА ЗАПИСИ, ГЦ", "RECORDING RATE, HZ"), 16, White, false, TextAnchor.MiddleRight);
-            for (int i = 0; i < rates.Length; i++)
-            {
-                int value = rates[i];
-                if (Button(new Rect(width - 199 + i * 57, y + 20, 53, 35), Glyph.None, value.ToString(),
-                        hz == value ? Surface.Solid : Surface.Card))
-                    Try(() => { setHz(value); hz = getHz(); });
-            }
+            Label(width - 600, y, 325, 75, settings.Record.Value
+                ? Language.Pick("Запись  ·  ", "Recording  ·  ") + settings.Hz.Value + Language.Pick(" Гц", " Hz")
+                : Language.Pick("Запись выключена", "Recording off"), 17, settings.Record.Value ? Muted : Gold, false, TextAnchor.MiddleRight);
+            if (Button(new Rect(width - 249, y+16, 222, 43), Glyph.None, Language.Pick("НАСТРОЙКИ", "SETTINGS"),
+                shown == Page.Settings ? Surface.Solid : Surface.Card)) SettingsTab(!settingsOpen);
         }
 
         void Photo(Rect rect, RaidInfo raid)
         {
             var image = Thumbnail(Location(raid));
-            if (image) Picture(rect, image, Color.white, true);
+            if (image) MovingPicture(rect, image, ScaleMode.ScaleAndCrop);
             else
             {
                 Fill(rect, Ink);
@@ -278,17 +369,18 @@ namespace RaidReplay
         {
             Box(rect);
             Fill(new Rect(1, 1, rect.width-2, 70), new Color32(16, 25, 30, 240));
-            var stamp = new Rect(22, 19, 160, 35);
-            Box(stamp, Surface.Solid);
-            Label(22, 19, 160, 35, Language.Pick("ВСЕ РЕЙДЫ", "ALL RAIDS"), 17, Ink, true, TextAnchor.MiddleCenter);
-            Label(199, 0, 100, 71, raids.Count.ToString(), 18, Muted);
+            if (Button(new Rect(17, 17, 191, 37), Glyph.None, Language.Pick("ВСЕ РЕЙДЫ", "ALL RAIDS") + "   " + all.Count,
+                favoritesOnly ? Surface.Card : Surface.Solid)) Filter(false);
+            if (Button(new Rect(215, 17, 219, 37), Glyph.Star, Language.Pick("ИЗБРАННОЕ", "FAVORITES") + "   " + favorites.Count,
+                favoritesOnly ? Surface.Solid : Surface.Card)) Filter(true);
             var order = new Rect(rect.width - 106, 17, 85, 37);
             Box(order, Hot(order) ? Surface.Hot : Surface.Card);
             Label(order.x, order.y, 85, 37, Language.Pick("Дата", "Date") + (oldestFirst ? " ↑" : " ↓"), 17, Muted, false, TextAnchor.MiddleCenter);
             if (Clicked(order))
             {
                 oldestFirst = !oldestFirst;
-                raids.Reverse();
+                all.Reverse();
+                favorites.Reverse();
                 history.Offset = 0;
             }
             Label(28, 71, 240, 38, Language.Pick("Локация", "Location"), 17, Sand);
@@ -296,6 +388,7 @@ namespace RaidReplay
             Label(504, 71, 88, 38, Language.Pick("Убийства", "Kills"), 16, Sand, false, TextAnchor.MiddleCenter);
             var area = new Rect(2, 109, rect.width-4, rect.height-112);
             float step = Mathf.Floor(Mathf.Min(122, area.height / 6));
+            RaidInfo toggle = null;
             history.Draw(this, area, raids.Count, step, (i, y, w) =>
             {
                 var raid = raids[i];
@@ -307,12 +400,18 @@ namespace RaidReplay
                 Fill(new Rect(w-195, y, 104, row.height), cell);
                 Fill(new Rect(w-89, y, 89, row.height), cell);
                 Photo(new Rect(9, y+7, 144, row.height-14), raid);
+                var star = new Rect(12, y+10, 35, 35);
+                Box(star, Surface.Tag);
+                Icon(Glyph.Star, star.x+6, star.center.y, 23, Hot(star) ? White : raid.Favorite ? Gold : Muted);
+                if (Clicked(star)) toggle = raid;
                 Label(170, row.center.y-30, w-370, 32, MapName(Location(raid)), 19, active ? Ink : White, true);
                 Label(170, row.center.y+3, w-370, 27, Ended(raid), 15, active ? Ink : Muted);
                 Label(w-195, y, 104, row.height, Clock(raid.Duration), raid.Duration >= 3600 ? 18 : 22, active ? Ink : Muted, false, TextAnchor.MiddleCenter);
                 Label(w-89, y, 89, row.height, raid.Kills.Count.ToString(), 22, active ? Ink : Muted, false, TextAnchor.MiddleCenter);
                 if (Clicked(row) && !active) Select(raid);
             });
+            // Removing a star can change the number of visible rows.
+            if (toggle != null) Try(() => ToggleFavorite(toggle));
         }
 
         void Empty(Rect r)
@@ -320,11 +419,15 @@ namespace RaidReplay
             Box(r);
             var center = r.center;
             Icon(Glyph.Camera, center.x - 34, center.y - 60, 68, Sand);
-            Label(r.x, center.y - 22, r.width, 40, Language.Pick("Пока нет записей", "No recordings yet"), 26, White, true, TextAnchor.MiddleCenter);
-            Label(r.x, center.y + 22, r.width, 38, Language.Pick("Здесь появятся рейды, завершённые с включённой записью.", "Raids completed with recording enabled will appear here."), 18, Muted, false, TextAnchor.MiddleCenter);
+            Label(r.x, center.y - 22, r.width, 40, favoritesOnly ? Language.Pick("В избранном пока пусто", "No favorites yet")
+                : Language.Pick("Пока нет записей", "No recordings yet"), 26, White, true, TextAnchor.MiddleCenter);
+            string hint = favoritesOnly ? Language.Pick("Нажмите звезду рядом с рейдом на вкладке «Все рейды».", "Click the star next to a raid in All raids.")
+                : settings.Record.Value ? Language.Pick("Здесь появятся завершённые рейды.", "Completed raids will appear here.")
+                : Language.Pick("Включите запись новых рейдов в настройках.", "Enable recording in Settings to save new raids.");
+            Label(r.x, center.y + 22, r.width, 38, hint, 18, Muted, false, TextAnchor.MiddleCenter);
         }
 
-        void Details(Rect r, RaidInfo raid)
+        void Details(Rect r, RaidInfo raid, Page shown)
         {
             Box(r);
             float x = r.x, y = r.y, w = r.width;
@@ -338,7 +441,7 @@ namespace RaidReplay
             Label(x+25, y+105, 290, 40, Ended(raid), 18, White);
             if (Button(new Rect(r.xMax-178, y+115, 156, 44), Glyph.Play, Language.Pick("СМОТРЕТЬ", "WATCH"), Surface.Solid))
             {
-                Try(() => play(raid, -1));
+                Watch(raid, -1);
                 return;
             }
 
@@ -359,13 +462,17 @@ namespace RaidReplay
             Stat(3, raid.Hz + Language.Pick(" Гц", " Hz"), Language.Pick("Запись", "Recording"), White);
 
             KillList(new Rect(x, y+277, w, r.height-352), raid);
-            var remove = new Rect(x+17, r.yMax-55, 162, 42);
+            var remove = new Rect(x+12, r.yMax-55, 133, 42);
             Color tint = Hot(remove) ? Red : Sand;
             Icon(Glyph.Delete, remove.x+12, remove.center.y, 20, tint);
             Label(remove.x+43, remove.y, 117, 42, Language.Pick("УДАЛИТЬ", "DELETE"), 18, tint);
-            if (Clicked(remove)) pendingDelete = raid;
+            if (Clicked(remove)) pendingDelete = new[] { raid };
+            if (Button(new Rect(x+148, r.yMax-54, 185, 41), Glyph.Star, raid.Favorite
+                ? Language.Pick("В ИЗБРАННОМ", "FAVORITED") : Language.Pick("В ИЗБРАННОЕ", "FAVORITE"),
+                raid.Favorite ? Surface.Solid : Surface.Card)) Try(() => ToggleFavorite(raid));
             if (Button(new Rect(r.xMax-200, r.yMax-54, 186, 41), Glyph.None,
-                gear ? Language.Pick("АРХИВ РЕЙДОВ", "RAID ARCHIVE") : Language.Pick("СНАРЯЖЕНИЕ", "GEAR"))) GearTab(!gear);
+                shown == Page.Gear ? Language.Pick("АРХИВ РЕЙДОВ", "RAID ARCHIVE") : Language.Pick("СНАРЯЖЕНИЕ", "GEAR")))
+                SelectPage(page == Page.Gear ? Page.History : Page.Gear);
         }
 
         void KillList(Rect r, RaidInfo raid)
@@ -394,7 +501,7 @@ namespace RaidReplay
                 Label(w-209, y+35, 136, 23, Value(Language.Saved(kill.BodyPart)), 16, Muted);
                 Label(w-78, y, 70, 67, kill.Distance.ToString("0.#") + Language.Pick(" м", " m"), 16, White, false, TextAnchor.MiddleRight);
                 if (hot) Fill(new Rect(0, y, 3, 67), Sand);
-                if (Clicked(row)) Try(() => play(raid, i));
+                if (Clicked(row)) Watch(raid, i);
             });
         }
 
@@ -407,27 +514,41 @@ namespace RaidReplay
             {
                 Label(x + 30, y + 19, 530, 42, Language.Pick("Не удалось выполнить действие", "Action failed"), 24, Red, true);
                 Label(x + 30, y + 73, 530, 112, error, 17, White, false, TextAnchor.UpperLeft, true);
-                if (Button(new Rect(x + 30, y + 196, 224, 44), Glyph.None, Plugin.Log.ReportLabel)) Plugin.Log.ShowReport();
+                if (!settingsOpen && Button(new Rect(x + 30, y + 196, 224, 44), Glyph.None, Language.Pick("Настройки", "Settings")))
+                {
+                    error = null;
+                    SettingsTab(true);
+                }
                 if (Button(new Rect(x + 404, y + 196, 156, 44), Glyph.None, Language.Pick("Понятно", "OK"))) error = null;
             }
             else
             {
-                var target = pendingDelete;
-                Label(x + 30, y + 23, 530, 44, Language.Pick("Вы уверены?", "Are you sure?"), 27, White, true);
-                Label(x + 30, y + 78, 530, 35, MapName(Location(target)) + "     /     " + Ended(target), 19, Sand, true);
-                Label(x + 30, y + 120, 530, 30, Language.Pick("Восстановить запись после удаления не получится.", "Deleted recordings cannot be recovered."), 17, Muted);
+                var targets = pendingDelete;
+                bool bulk = settingsOpen;
+                Label(x + 30, y + 23, 530, 44, bulk ? Language.Pick("Удалить все записи?", "Delete all recordings?")
+                    : Language.Pick("Удалить запись?", "Delete recording?"), 27, bulk ? Red : White, true);
+                Label(x + 30, y + 78, 530, 35, bulk
+                    ? Language.Pick("Записей в этом профиле  ·  ", "Recordings in this profile  ·  ") + targets.Length
+                    : MapName(Location(targets[0])) + "     /     " + Ended(targets[0]), 19, Sand, true);
+                Label(x + 30, y + 119, 530, 55, bulk
+                    ? Language.Pick("Будут удалены и избранные рейды. Отменить удаление нельзя.", "Favorites will also be deleted. This cannot be undone.")
+                    : Language.Pick("Восстановить запись после удаления не получится.", "Deleted recordings cannot be recovered."),
+                    17, Muted, false, TextAnchor.UpperLeft, true);
                 if (Button(new Rect(x + 212, y + 196, 166, 44), Glyph.None, Language.Pick("Отмена    Esc", "Cancel    Esc"))) pendingDelete = null;
-                if (Button(new Rect(x + 392, y + 196, 168, 44), Glyph.Delete, Language.Pick("Удалить", "Delete"), Surface.Danger))
+                if (Button(new Rect(x + 392, y + 196, 168, 44), Glyph.Delete, bulk
+                    ? Language.Pick("Удалить всё", "Delete all") : Language.Pick("Удалить", "Delete"), Surface.Danger))
                 {
                     pendingDelete = null;
                     Try(() =>
                     {
-                        int index = raids.IndexOf(target);
-                        Plugin.Log.Note("Archive delete requested");
-                        delete(target);
-                        Plugin.Log.Note("Archive delete complete");
-                        raids.Remove(target);
-                        Select(raids.Count == 0 ? null : raids[Mathf.Clamp(index, 0, raids.Count - 1)]);
+                        int index = bulk ? 0 : raids.IndexOf(targets[0]);
+                        Plugin.Log.Note($"Archive delete requested | count={targets.Length}");
+                        try
+                        {
+                            foreach (var target in targets) library.Delete(target);
+                            Plugin.Log.Note("Archive delete complete");
+                        }
+                        finally { Reload(index); }
                     });
                 }
             }
@@ -489,12 +610,15 @@ namespace RaidReplay
                 }
                 int start = Mathf.FloorToInt(Offset / step);
                 int end = Mathf.Min(count, Mathf.CeilToInt((Offset + r.height) / step));
-                GUI.BeginGroup(Pixels(r));
+                var clip = Pixels(r);
+                GUI.BeginGroup(clip);
+                float parentX = PageX;
+                PageX += clip.x;
                 try
                 {
                     for (int i = start; i < end; i++) draw(i, i * step - Offset, r.width);
                 }
-                finally { GUI.EndGroup(); }
+                finally { PageX = parentX; GUI.EndGroup(); }
             }
         }
 

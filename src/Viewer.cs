@@ -108,8 +108,10 @@ namespace RaidReplay
         bool flying;
         public bool Done { get;private set; }
 
-        public Viewer(Library library,ReplayMap map,RaidInfo info,Gear gear,int kill=-1)
+        readonly ReplaySettings settings;
+        public Viewer(Library library,ReplayMap map,RaidInfo info,Gear gear,ReplaySettings settings,int kill=-1)
         {
+            this.settings=settings;
             this.map=map; this.info=info; this.gear=gear;
             try
             {
@@ -172,6 +174,7 @@ namespace RaidReplay
             }
             if(Input.GetKeyDown(KeyCode.Escape))
             {
+                if(viewSettings){viewSettings=false;return;}
                 if(help){help=false;return;}
                 Leave();return;
             }
@@ -182,6 +185,11 @@ namespace RaidReplay
                 {
                     if(!loading.IsCompleted)return;
                     loading.GetAwaiter().GetResult();loading=null;
+                    if(map.Cylinders.Count>0)
+                    {
+                        int bursts=map.Cylinders.Match(shots);
+                        Plugin.Log.Note($"Lab cylinders | models={map.Cylinders.Count} explosions={bursts}");
+                    }
                     sound=new ReplaySound(directory,world);
                     objects=new ReplayObjects(directory,info,world);
                     locomotion=new GameLocomotion();
@@ -212,7 +220,7 @@ namespace RaidReplay
                     else { bodies=new BodyTimeline(); Plugin.Log.LogWarning("Индекс погибших", bodyScan.Exception); }
                     Plugin.Log.LogInfo($"Погибших в записи • {bodies.Bodies.Count}");
                 }
-                if(Input.GetKeyDown(KeyCode.F1)) {help=!help; hidden=false;seekDrag=false;}
+                if(Input.GetKeyDown(KeyCode.F1)) {help=!help; viewSettings=false; hidden=false;seekDrag=false;}
                 if(Input.GetKeyDown(KeyCode.H) && !help) {hidden=!hidden;seekDrag=false;}
                 if(!help) Controls();
                 if(!paused && !help && !seekDrag && started && !waitForModels)
@@ -227,6 +235,7 @@ namespace RaidReplay
                     Plugin.Log.LogInfo($"Анимации EFT • применены к позам ботов при чтении блока • {motion.Applied}");
                 }
                 doors?.Apply(time);
+                map.Cylinders.Apply(time);
                 if(!started)
                 {
                     if(visible.Count==0) throw new InvalidOperationException(Language.Pick("В первом кадре нет персонажей.", "No characters in the first frame."));
@@ -519,9 +528,10 @@ namespace RaidReplay
                 }
             }
             objects.EndFrame();
-            float ttl=tactical ? 2.8f : .07f;
+            float ttl=settings.TrailSeconds(tactical);
+            float window=tactical ? Math.Max(.16f,ttl) : ttl;
             int lo=0, hi=shots.Count;
-            while(lo<hi){int mid=(lo+hi)/2;if(shots[mid].Time<time-ttl) lo=mid+1; else hi=mid;}
+            while(lo<hi){int mid=(lo+hi)/2;if(shots[mid].Time<time-window) lo=mid+1; else hi=mid;}
             for(int i=lo;i<shots.Count && shots[i].Time<=time;i++)
             {
                 var s=shots[i];
@@ -533,6 +543,7 @@ namespace RaidReplay
                     if(actor>=0 && actor<tracks.Length)
                         tracks[actor].Flash=1f-age/.16f;
                 }
+                if(age>ttl)continue;
                 world.Stroke(s.Points,tactical ? world.Side(info,s.Actor) : world.Amber,
                     tactical ? Mathf.Lerp(.042f,.008f,(time-s.Time)/ttl) : .014f);
             }

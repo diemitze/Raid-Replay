@@ -15,7 +15,7 @@ namespace RaidReplay
         public const int Magic = 0x31505252;
         public static void Put(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
         public static Vector3 Get(BinaryReader r) => new Vector3 { x=Number(r), y=Number(r), z=Number(r) };
-        static float Number(BinaryReader r)
+        internal static float Number(BinaryReader r)
         {
             var v = r.ReadSingle();
             if (!(Math.Abs(v) < 1e6f)) throw new InvalidDataException(Language.Pick("Недопустимая координата.", "Invalid coordinate."));
@@ -148,7 +148,8 @@ namespace RaidReplay
         readonly string root;
         readonly Action<string> warn;
         readonly Action<string, Exception> report;
-        const string Meta="raid.json";
+        const string Meta="raid.json", Star="favorite.rr";
+        static readonly string[] RecordingFiles={"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",HitTape.FileName,Meta,Star};
         internal static readonly JsonSerializerOptions Settings=new JsonSerializerOptions
         {
             MaxDepth=48, IncludeFields=true
@@ -157,6 +158,8 @@ namespace RaidReplay
         {
             root=Path.GetFullPath(dir);
             Directory.CreateDirectory(root);
+            if((File.GetAttributes(root)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException(Language.Pick("Ссылка вместо папки профиля.", "Unexpected link in place of profile folder."));
             warn=log;
             this.report=report;
         }
@@ -181,10 +184,11 @@ namespace RaidReplay
                     if(file.Length>16*1024*1024 || (file.Attributes&FileAttributes.ReparsePoint)!=0){rejected++;continue;}
                     var data=JsonSerializer.Deserialize<RaidInfo>(File.ReadAllText(file.FullName),Settings);
                     if(data==null || data.Version!=1 || Folder(data)!=dir || data.Actors==null || data.Actors.Count>4096 ||
-                       data.LocalActor<0 || data.LocalActor>=data.Actors.Count || !(data.Duration>=0 && data.Duration<86400) ||
+                       data.LocalActor<0 || data.LocalActor>=data.Actors.Count || data.Actors[data.LocalActor]==null || !(data.Duration>=0 && data.Duration<86400) ||
                        data.Equipment==null || data.Kills==null || data.Map==null || data.Result==null){rejected++;continue;}
                     data.Kills.RemoveAll(k => k == null || !(k.Time >= 0 && k.Time < 86400));
                     data.Kills.Sort((a, b) => a.Time.CompareTo(b.Time));
+                    data.Favorite=IsFavorite(dir);
                     items.Add(data);
                 }
                 catch(Exception e){report?.Invoke("Archive metadata skipped",e);warn("Пропуск записи "+Path.GetFileName(dir)+": "+e.Message);}
@@ -193,11 +197,51 @@ namespace RaidReplay
             items.Sort((a,b)=>b.Ended.CompareTo(a.Ended));
             return items;
         }
+        // A separate marker works with older raids and never rewrites the gear snapshot.
+        static bool IsFavorite(string dir)
+        {
+            try { File.GetAttributes(Path.Combine(dir,Star)); return true; }
+            catch(FileNotFoundException) { return false; }
+        }
+        public void SetFavorite(RaidInfo raid,bool value)
+        {
+            string dir=Folder(raid);
+            if(!File.Exists(Path.Combine(dir,Meta)))
+                throw new FileNotFoundException(Language.Pick("Запись больше не доступна.", "Recording no longer available."));
+            string path=Path.Combine(dir,Star);
+            if(!value)File.Delete(path);
+            else if(!IsFavorite(dir))File.Open(path,FileMode.CreateNew,FileAccess.Write).Dispose();
+            raid.Favorite=value;
+        }
+        // All() is newest first. Reserve one slot for the raid that is starting.
+        public int TrimForNext(int limit)
+        {
+            if(limit<=0)return 0;
+            var items=All();
+            items.RemoveAll(item=>item.Favorite);
+            int removed=0;
+            for(int i=items.Count-1;i>=limit-1;i--)
+            {
+                if(IsFavorite(Folder(items[i])))continue;
+                Delete(items[i]);
+                removed++;
+            }
+            return removed;
+        }
         public void Delete(RaidInfo data)
         {
             string dir=Folder(data);
             if(!Directory.Exists(dir)) return;
-            foreach(string name in new[]{"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",Meta}) File.Delete(Path.Combine(dir,name));
+            // Catch locked or read-only files before removing any part of the recording.
+            foreach(string name in RecordingFiles)
+            {
+                string path=Path.Combine(dir,name);
+                if(!File.Exists(path) && !Directory.Exists(path))continue;
+                if((File.GetAttributes(path)&(FileAttributes.ReparsePoint|FileAttributes.ReadOnly|FileAttributes.Directory))!=0)
+                    throw new IOException(Language.Pick("Один из файлов записи защищён от удаления.", "A recording file is protected from deletion."));
+                using var check=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None);
+            }
+            foreach(string name in RecordingFiles)File.Delete(Path.Combine(dir,name));
             if(Directory.GetFileSystemEntries(dir).Length==0) Directory.Delete(dir,false);
         }
         public static bool HasRoom(string path) => new DriveInfo(Path.GetPathRoot(path)).AvailableFreeSpace > 2L*1024*1024*1024;

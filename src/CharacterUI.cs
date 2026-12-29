@@ -15,17 +15,27 @@ namespace RaidReplay
 
         void PrepareCharacter(RaidInfo raid)
         {
+            CloseHits();
             portrait.Dispose();
             character.Dispose();
-            failed = false;
+            ShowPage(raid);
+        }
+
+        void ShowPage(RaidInfo raid)
+        {
             if (raid == null) return;
-            Plugin.Log.Note($"Archive selection | map={ReplayLog.Map(raid.Map)} duration={raid.Duration:F2} gear={gear} snapshot={raid.EquipmentSnapshot?.Length ?? 0}");
+            Plugin.Log.Note($"Archive selection | map={ReplayLog.Map(raid.Map)} duration={raid.Duration:F2} page={page} snapshot={raid.EquipmentSnapshot?.Length ?? 0}");
             menu.SetBackground(true);
-            if (!gear)
+            if (page == Page.Hits)
+            {
+                OpenHits(raid);
+                return;
+            }
+            if (page == Page.History)
             {
                 runs = frags = survived = 0;
                 seconds = 0;
-                foreach (var item in raids)
+                foreach (var item in all)
                 {
                     if (item.Actors[item.LocalActor].Name != raid.Actors[raid.LocalActor].Name) continue;
                     runs++;
@@ -33,12 +43,13 @@ namespace RaidReplay
                     seconds += item.Duration;
                     if (item.Result == "ВЫЖИЛ") survived++;
                 }
-                portrait.Show(raid, folder(raid));
+                portrait.Show(raid, library.Folder(raid));
                 return;
             }
+            failed = false;
             try
             {
-                character.Show(menu.ArchiveCanvas, raid, folder(raid));
+                character.Show(menu.ArchiveCanvas, raid, library.Folder(raid));
                 // The native canvas paints before the first IMGUI repaint, including on resume.
                 var bounds = ArchiveBounds();
                 origin = Pixels(bounds).position;
@@ -54,12 +65,13 @@ namespace RaidReplay
 
         public void Suspend()
         {
+            CloseHits();
             character.Dispose();
             portrait.Dispose();
             menu.SetBackground(false);
         }
 
-        public void Resume() => PrepareCharacter(selected);
+        public void Resume() => PrepareCharacter(settingsOpen ? null : selected);
 
         Rect PlaceCharacter(Rect r)
         {
@@ -77,7 +89,7 @@ namespace RaidReplay
             float h = Mathf.Min(r.height - 115, r.width * 1.33f);
             float cx = r.center.x + 12;
             var photo = new Rect(cx - h/3, r.yMax-115-h, h*2/3, h);
-            if (portrait.Image) Picture(photo, portrait.Image, Color.white);
+            if (portrait.Image) MovingPicture(photo, portrait.Image, ScaleMode.StretchToFill);
             else
             {
                 Icon(Glyph.Person, cx-55, r.center.y-60, 110, Muted);
@@ -93,8 +105,8 @@ namespace RaidReplay
                 var t = badge.texture;
                 var area = badge.rect;
                 float scale = 106 / Mathf.Max(area.width, area.height);
-                GUI.DrawTextureWithTexCoords(Pixels(new Rect(r.x+75-area.width*scale/2, r.y+115, area.width*scale, area.height*scale)),
-                    t, new Rect(area.x/t.width, area.y/t.height, area.width/t.width, area.height/t.height));
+                DrawSprite(Pixels(new Rect(r.x+75-area.width*scale/2, r.y+115, area.width*scale, area.height*scale)),
+                    t, new Rect(area.x/t.width, area.y/t.height, area.width/t.width, area.height/t.height), Color.white);
             }
             else if (!badge)
             {
