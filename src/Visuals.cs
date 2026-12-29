@@ -295,7 +295,9 @@ namespace RaidReplay
         public PlayerVisualRepresentation Read(int id,out int hands)
         {
             var visual=Descriptor(id,out hands);
-            return new PlayerVisualRepresentation(visual);
+            var result=new PlayerVisualRepresentation(visual);
+            if(hands>=0 && result.Equipment.GetSlot((EquipmentSlot)hands)?.ContainedItem==null)hands=-1;
+            return result;
         }
 
         public PlayerVisualRepresentationDescriptor Descriptor(int id,out int hands)
@@ -304,7 +306,9 @@ namespace RaidReplay
             hands=reader.ReadInt32();
             if(hands < -1 || hands>3) throw new InvalidDataException(Language.Pick("Некорректный слот.", "Invalid slot."));
             var bytes=reader.ReadBytes(Codec.Count(reader.ReadInt32(),1024*1024));
-            return Outfit.Decode(bytes);
+            var visual=Outfit.Decode(bytes);
+            ReplayEquipment.FilterUnavailable(visual.Equipment);
+            return visual;
         }
         public void Dispose()=>reader.Dispose();
     }
@@ -648,21 +652,21 @@ namespace RaidReplay
                 var next=index.Look(id);
                 if(index.Look(Id).look!=next.look)return false;
                 int slot=next.slot;
+                var item=slot<0 ? null : outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
+                if(item==null)slot=-1;
                 var state=loader.PlayerBody._itemInHands;
                 if(slot<0 || slot==heldSlot)
                 {
                     bool hide=slot<0;
                     if(weapon && stowed!=hide)
                     {
-                        if(state!=null)state.Value=hide ? null : outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
+                        if(state!=null)state.Value=item;
                         weapon.gameObject.SetActive(!hide);
                         stowed=hide;
                     }
                     Id=id;
                     return true;
                 }
-                var item=outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
-                if(item==null)return false;
                 var old=loader._weaponPrefab;
                 if(stowed && weapon)weapon.gameObject.SetActive(true);
                 stowed=false;

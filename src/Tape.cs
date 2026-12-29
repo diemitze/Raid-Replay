@@ -53,14 +53,23 @@ namespace RaidReplay
                 Put(w,p.Position); Put(w,p.Rotation); Rel(w,p.Eye,p.Position); Put(w,p.Look);
                 w.Write(Pack(p.Fov*100));
                 int j = Count(p.Joints?.Length ?? 0,64);
-                w.Write((byte)(j | (p.HandsBusy ? 128 : 0)));
+                // Optional six-byte tail in the counted joint array. 1.0.0 skips it as
+                // an unused 19th point, so a rollback can still play a new recording.
+                bool motion=j==18 && p.Stance is >=0 and <=1;
+                w.Write((byte)((motion ? 19 : j) | (p.HandsBusy ? 128 : 0)));
                 for(int i=0;i<j;i++) Rel(w,p.Joints[i],p.Position);
+                if(motion)
+                {
+                    w.Write((short)0x5252);
+                    w.Write(Pack(p.Stance*1000));
+                    w.Write((short)((p.Prone?1:0)|(p.Sprint?2:0)|(p.Imitation?4:0)));
+                }
                 int n=Count(p.BonePositions?.Length ?? 0,96);
                 w.Write((byte)n);
                 for(int i=0;i<n;i++) { Rel(w,p.BonePositions[i],p.Position); Put(w,p.BoneRotations[i]); }
             }
         }
-        public static Frame Decode(BinaryReader r,bool deathsOnly=false)
+        public static Frame Decode(BinaryReader r,bool deathsOnly=false,MotionIndex motion=null)
         {
             var f=new Frame{Time=Number(r)};
             int count=Count(r.ReadUInt16(),512);
@@ -73,12 +82,35 @@ namespace RaidReplay
                 {
                     // Absolute position, rotation, relative eye, look, FOV; then joints and bones.
                     var stream=r.BaseStream;
+                    long start=stream.Position;
                     stream.Position+=12+8+6+8+2;
                     int joints=Count(r.ReadByte() & 127,64);
                     stream.Position+=6*joints;
                     int bones=Count(r.ReadByte(),96);
+                    long rig=stream.Position;
                     stream.Position+=14*bones;
                     if(stream.Position>stream.Length) throw new EndOfStreamException();
+                    if(motion!=null && actor!=motion.LocalActor && bones>=29 && modelId>=0)
+                    {
+                        // Sample only the movement state and six points for the background scan.
+                        stream.Position=start;
+                        var root=Get(r);
+                        var facing=Rotation(r);
+                        float stance=-1;
+                        int state=0;
+                        if(joints==19)
+                        {
+                            stream.Position=rig-7;
+                            if(r.ReadInt16()==0x5252)
+                            {
+                                stance=Math.Clamp(r.ReadInt16()*.001f,0,1);
+                                state=r.ReadInt16();
+                            }
+                        }
+                        Vector3 Point(int index) { stream.Position=rig+14*index; return Rel(r,default); }
+                        motion.Add(actor,modelId,f.Time,root,facing,stance,state,Point(0),Point(6),Point(15),Point(16),Point(26),Point(27));
+                        stream.Position=rig+14*bones;
+                    }
                     continue;
                 }
                 var p=new Pose{Actor=actor,Alive=alive,ModelId=modelId};
@@ -86,8 +118,22 @@ namespace RaidReplay
                 p.Fov=r.ReadInt16()*.01f;
                 int flags=r.ReadByte(); p.HandsBusy=(flags & 128)!=0;
                 int j=Count(flags & 127,64);
+                if(j==19)
+                {
+                    long start=r.BaseStream.Position;
+                    r.BaseStream.Position+=18*6;
+                    if(r.ReadInt16()==0x5252)
+                    {
+                        j=18;
+                        p.Stance=Math.Clamp(r.ReadInt16()*.001f,0,1);
+                        int state=r.ReadInt16();
+                        p.Prone=(state&1)!=0; p.Sprint=(state&2)!=0; p.Imitation=(state&4)!=0;
+                    }
+                    r.BaseStream.Position=start;
+                }
                 p.Joints=new Vector3[j];
                 for(int i=0;i<j;i++) p.Joints[i]=Rel(r,p.Position);
+                if(p.Stance>=0)r.BaseStream.Position+=6;
                 int n=Count(r.ReadByte(),96);
                 p.BonePositions=new Vector3[n]; p.BoneRotations=new Quaternion[n];
                 for(int i=0;i<n;i++) { p.BonePositions[i]=Rel(r,p.Position); p.BoneRotations[i]=Rotation(r); }
@@ -321,8 +367,16 @@ namespace RaidReplay
             }
             catch { Dispose(); throw; }
         }
-        Frame[] Read(int i) => DecodeChunk(i,false);
-        Frame[] DecodeChunk(int i,bool deathsOnly)
+        internal MotionIndex Motion;
+        Frame[] Read(int i)
+        {
+            var frames=DecodeChunk(i,false);
+            if(Motion!=null)
+                foreach(var frame in frames)
+                    foreach(var pose in frame.Poses)Motion.Apply(frame.Time,pose);
+            return frames;
+        }
+        Frame[] DecodeChunk(int i,bool deathsOnly,MotionIndex motion=null)
         {
             var c=index[i];
             reader.BaseStream.Position=c.Offset;
@@ -341,22 +395,23 @@ namespace RaidReplay
             {
                 for(int k=0;k<frames.Length;k++)
                 {
-                    frames[k]=Codec.Decode(r,deathsOnly);
+                    frames[k]=Codec.Decode(r,deathsOnly,motion);
                     if(k==0 ? frames[k].Time!=c.Start : frames[k].Time<=frames[k-1].Time) throw new InvalidDataException(Language.Pick("Неверное время кадра.", "Invalid frame time."));
                 }
             }
             return frames;
         }
-        public static BodyTimeline ReadDeaths(string directory,CancellationToken cancel)
+        public static BodyTimeline ReadDeaths(string directory,CancellationToken cancel,MotionIndex motion=null)
         {
             var result=new BodyTimeline();
             using var tape=new TapeReader(directory);
             for(int i=0;i<tape.index.Count;i++)
             {
                 cancel.ThrowIfCancellationRequested();
-                foreach(var frame in tape.DecodeChunk(i,true))
+                foreach(var frame in tape.DecodeChunk(i,true,motion))
                     foreach(var pose in frame.Poses) result.Add(frame.Time,pose);
             }
+            motion?.Finish();
             return result;
         }
         public void Seek(float time,out Frame a,out Frame b,out float alpha)

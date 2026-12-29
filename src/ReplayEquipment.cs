@@ -36,6 +36,18 @@ namespace RaidReplay
             return writer.Position <= 1024 * 1024 ? writer.ToArray() : null;
         }
 
+        // EFT aborts the whole character if even one item cannot be deserialized.
+        // Use the live catalog (including installed mods) strictly for lookups.
+        internal static void FilterUnavailable(InventoryEquipmentDescriptor snapshot)
+        {
+            var root = snapshot?.Items;
+            if (root == null || !Singleton<ItemFactory>.Instantiated) return;
+            var templates = Singleton<ItemFactory>.Instance?.ItemTemplates;
+            if (templates == null || !templates.ContainsKey(root.TemplateId)) return;
+            int removed = ReplayItems.Filter(root, item => templates.ContainsKey(item.TemplateId));
+            if (removed > 0) Plugin.Log.Note($"Пропущено недоступных предметов в снимке • {removed}");
+        }
+
         public static InventoryEquipment Load(RaidInfo raid, string directory)
         {
             var bytes = raid.EquipmentSnapshot;
@@ -46,7 +58,10 @@ namespace RaidReplay
                     var reader = new Mirror.NetworkReader(new Il2CppSystem.ArraySegment<byte>(new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<byte>(bytes)));
                     var snapshot = BinarySerializationMirrorExtensions.ReadEFTInventoryEquipmentDescriptor(reader);
                     if (snapshot.Items.TemplateId.ToString() == EquipmentTemplate)
+                    {
+                        FilterUnavailable(snapshot);
                         return snapshot.ToEquipment();
+                    }
                 }
                 catch (Exception ex) { Plugin.Log.LogWarning("Снимок экипировки", ex); }
             }

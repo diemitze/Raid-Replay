@@ -8,6 +8,7 @@ using System.Runtime.Loader;
 // Standalone metadata smoke test. Never invoke a Unity method or install a patch.
 static class UnityCheck
 {
+    const string ExpectedVersion = "1.0.1";
     const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     static void Require(bool ok, string detail)
     {
@@ -17,10 +18,11 @@ static class UnityCheck
     {
         var plugin = mod.GetType("RaidReplay.Plugin", true);
         var attr = plugin.CustomAttributes.Single(a => a.AttributeType.Name == "BepInPlugin");
-        Require((string)attr.ConstructorArguments[2].Value == "1.0.0" &&
-            mod.GetName().Version == new Version(1,0,0,0) &&
-            mod.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion == "1.0.0" &&
-            mod.GetCustomAttribute<AssemblyFileVersionAttribute>().Version == "1.0.0.0", "Version mismatch");
+        Require((string)attr.ConstructorArguments[0].Value == "local.spt.raidreplay" &&
+            (string)attr.ConstructorArguments[2].Value == ExpectedVersion &&
+            mod.GetName().Version == new Version(ExpectedVersion + ".0") &&
+            mod.GetCustomAttribute<AssemblyInformationalVersionAttribute>().InformationalVersion == ExpectedVersion &&
+            mod.GetCustomAttribute<AssemblyFileVersionAttribute>().Version == ExpectedVersion + ".0", "Plugin ID or version mismatch");
         var t = mod.GetType("RaidReplay.ReplayLog", true);
         string Map(string key) => (string)t.GetMethod("Map", Static).Invoke(null, new object[]{key});
         Require(Map("Interchange") == "Interchange" && Map("p_sensitive") == "unknown", "Map privacy");
@@ -56,7 +58,7 @@ static class UnityCheck
             t.GetMethod("LogError", flags).Invoke(log,new object[]{"Archive action",failure,@"C:\Users\private_name\ArchiveUI.cs",88});
         }
         string report = File.ReadAllText(current);
-        Require(report.StartsWith("Raid Replay 1.0.0") && report.Contains("ERROR ArchiveUI.cs:88") &&
+        Require(report.StartsWith("Raid Replay " + ExpectedVersion + " |") && report.Contains("ERROR ArchiveUI.cs:88") &&
             report.Contains("IOException") && report.Contains("InvalidDataException") && report.Contains("RaidReplay.Codec.Count") &&
             report.Contains("Tape.cs:") && !report.Contains("private_name") && !report.Contains("sensitive") &&
             !report.Contains("token=") && !report.Contains(@":\"), "Trace, inner cause or privacy failed");
@@ -68,7 +70,7 @@ static class UnityCheck
         System.Threading.Tasks.Parallel.For(0,40,i=>Write("thread="+i+";"));
         Write("end");
         report=File.ReadAllText(current);
-        Require(report.StartsWith("Raid Replay 1.0.0") && report.EndsWith("end\n") && new FileInfo(current).Length <= 256*1024 &&
+        Require(report.StartsWith("Raid Replay " + ExpectedVersion + " |") && report.EndsWith("end\n") && new FileInfo(current).Length <= 256*1024 &&
             Enumerable.Range(0,40).All(i=>report.Contains("thread="+i+";")), "Bounded concurrent report");
         log = Start(current); // a file in place of a directory
         Write("unwritable");
@@ -83,7 +85,7 @@ static class UnityCheck
         File.Delete(current);
         File.Delete(previous);
         Directory.Delete(root);
-        Console.WriteLine("PASS • 1.0.0, DLL report, exception chain and line numbers, privacy, restart, size limit, parallel writes and I/O errors");
+        Console.WriteLine($"PASS • {ExpectedVersion}, DLL report, exception chain and line numbers, privacy, restart, size limit, parallel writes and I/O errors");
     }
     static void Main(string[] args)
     {

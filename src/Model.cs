@@ -70,6 +70,8 @@ namespace RaidReplay
     {
         public int Actor;
         public bool Alive, HandsBusy;
+        public float Stance = -1;
+        public bool Prone, Sprint, Imitation;
         public float Fov = 60f;
         public Vector3 Position, Eye;
         public Quaternion Rotation, Look;

@@ -9,7 +9,7 @@ using UnityEngine;
 namespace RaidReplay
 {
     // Runs the unmodified storage classes without starting Unity, EFT or a server.
-    internal static class TapeChecks
+    internal static partial class TapeChecks
     {
         const int Bones = 60;
         static int checks;
@@ -494,7 +494,10 @@ namespace RaidReplay
             using var reader = new TapeReader(dir);
             var read = typeof(TapeReader).GetMethod("Read",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var index = (System.Collections.ICollection)typeof(TapeReader).GetField("index",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(reader);
-            var bodies=TapeReader.ReadDeaths(dir,CancellationToken.None);
+            var motion=new MotionIndex(info.LocalActor);
+            var bodies=TapeReader.ReadDeaths(dir,CancellationToken.None,motion);
+            int selected=0;
+            var clips=new HashSet<int>();
             var dead=new HashSet<int>();
 
             var sizes=new Dictionary<int,int>();
@@ -511,6 +514,13 @@ namespace RaidReplay
                     {
                         Check(pose.Actor>=0 && pose.Actor<info.Actors.Count,"Actor index");
                         Check(seen.Add(pose.Actor),"Duplicate actor in frame");
+                        if(motion.Find(frame.Time,pose,out var step))
+                        {
+                            Check(pose.Actor!=info.LocalActor && pose.Alive && !pose.Prone &&
+                                step.Clip>=0 && step.Clip<Locomotion.Count && step.Phase is >=0 and <1,"Invalid clip selection");
+                            clips.Add(step.Clip);
+                            selected++;
+                        }
                         if(pose.ModelId<0)missing++;
                         else Check(models.Contains(pose.ModelId),"Broken link to models.rr");
                         if(pose.Alive && (actor<0 || pose.Actor==actor))
@@ -541,6 +551,8 @@ namespace RaidReplay
                 reader.Seek(Math.Max(0,kill.Time-2),out var before,out _,out _);
                 Check(before.Time<=kill.Time,"Kill lead-in");
             }
+            Check(selected==motion.Samples,"Missing clip selections");
+            Console.WriteLine($"Hybrid: actors={motion.Actors}, selected={selected}, different clips={clips.Count} (offline index)");
             Console.WriteLine($"Models {models.Count}, poses without model {missing}, doors {doors}, gaps >2 ticks {gaps}");
             var tracks = new Library(Directory.GetParent(dir).FullName,Console.WriteLine).Shots(info);
             int shots=tracks.Count;
@@ -600,6 +612,8 @@ namespace RaidReplay
                 string root = Path.Combine(Path.GetFullPath(args[0]),"tape-"+Guid.NewGuid().ToString("N"));
                 var warnings = new List<string>();
                 var lib = new Library(Path.Combine(root,"archive"),warnings.Add);
+                ReplayItemChecks();
+                MotionChecks(root);
                 PlaybackChecks();
                 CharacterChecks();
                 TimelineChecks();

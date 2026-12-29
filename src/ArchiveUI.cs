@@ -17,6 +17,7 @@ namespace RaidReplay
         readonly Func<int> getHz;
         readonly Action<int> setHz;
         readonly MenuButton menu;
+        readonly string versionLabel = $"SPT {Plugin.Log.SptVersion}    |    RAID REPLAY {Plugin.Version}";
         readonly List<RaidInfo> raids = new List<RaidInfo>();
         readonly Dictionary<string, Texture2D> images = new Dictionary<string, Texture2D>();
         readonly Scroller history = new Scroller(), kills = new Scroller();
@@ -248,7 +249,7 @@ namespace RaidReplay
             float y = height - 75;
             Fill(new Rect(0, y, width, 75), new Color32(25, 27, 28, 132));
             Fill(new Rect(0, y, width, 1.5f), Line);
-            Label(32, y, 348, 75, "SPT 5.0.0    |    RAID REPLAY " + Plugin.Version, 16, new Color32(128, 141, 145, 255));
+            Label(32, y, 348, 75, versionLabel, 16, new Color32(128, 141, 145, 255));
             if (Button(new Rect(380, y+18, 194, 39), Glyph.None, Plugin.Log.ReportLabel)) Plugin.Log.ShowReport();
             Label(590, y, width - 1140, 75, Plugin.Log.Location, 15, Muted);
             Label(width - 543, y, 329, 75, Language.Pick("ЧАСТОТА ЗАПИСИ, ГЦ", "RECORDING RATE, HZ"), 16, White, false, TextAnchor.MiddleRight);

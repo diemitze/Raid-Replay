@@ -1,11 +1,16 @@
-param([string]$Game = 'D:\EscapeFromTarkovRelease', [switch]$Test, [switch]$Install)
+param([string]$Game = $env:SPT_GAME, [switch]$Test, [switch]$Install)
 $ErrorActionPreference = 'Stop'
-$Game = (Resolve-Path -LiteralPath $Game).Path
-if (!(Test-Path "$Game\BepInEx\interop\Assembly-CSharp.dll") -or
-    !(Test-Path "$Game\BepInEx\plugins\sptushonka\SPTushonka.Core.dll") -or
-    (Get-Item "$Game\EscapeFromTarkov.exe").VersionInfo.FileVersion -notmatch '\.48982$'){
-    throw 'Нужна отдельная установка SPT 5.0.0 (48982) после первого запуска.'
+if ([string]::IsNullOrWhiteSpace($Game)) {
+    throw 'Pass -Game with the SPT folder containing EscapeFromTarkov.exe or set SPT_GAME.'
 }
+$Game = (Resolve-Path -LiteralPath $Game).Path
+$core = Join-Path $Game 'BepInEx\plugins\sptushonka\SPTushonka.Core.dll'
+if (!(Test-Path "$Game\BepInEx\interop\Assembly-CSharp.dll") -or
+    !(Test-Path -LiteralPath $core) -or
+    (Get-Item "$Game\EscapeFromTarkov.exe").VersionInfo.FileVersion -notmatch '\.48982$'){
+    throw 'Нужна установка SPT 5.0.1 (48982) после первого запуска.'
+}
+Write-Output "Сборка Raid Replay для SPT $((Get-Item -LiteralPath $core).VersionInfo.FileVersion) • EFT 48982"
 $dll = "$PSScriptRoot\dist\RaidReplay.dll"
 $previousTelemetry=$env:DOTNET_CLI_TELEMETRY_OPTOUT
 try {

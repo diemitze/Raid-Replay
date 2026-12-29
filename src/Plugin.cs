@@ -15,11 +15,12 @@ using EFT.UI;
 namespace RaidReplay
 {
     [BepInPlugin("local.spt.raidreplay","Raid Replay",Plugin.Version)]
-    [BepInDependency("com.sptushonka.core", BepInDependency.DependencyFlags.HardDependency)]
+    [BepInDependency(Plugin.SptCoreId, BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class Plugin : BepInEx.Unity.IL2CPP.BasePlugin
     {
-        internal const string Version = "1.0.0";
+        internal const string Version = "1.0.1";
+        internal const string SptCoreId = "com.sptushonka.core";
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
         internal static ConfigEntry<bool> Distant;
@@ -75,7 +76,7 @@ namespace RaidReplay
                 ReplayLoop.Owner=this;
                 AddComponent<ReplayLoop>();
                 ready=true;
-                Log.LogInfo("Raid Replay "+Version+" | Готов к записи SPT 5.0.0 | "+hz.Value+" Гц");
+                Log.LogInfo($"Raid Replay {Version} | Готов к записи SPT {Log.SptVersion} | {hz.Value} Гц");
                 Log.Note($"record={record.Value} distant={Distant.Value} archive={archiveEnabled} audio={soundEnabled}");
             }
             catch(Exception e){Log.LogError("Raid Replay | Ошибка запуска", e);Shutdown();}

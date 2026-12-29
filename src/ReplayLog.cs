@@ -15,16 +15,17 @@ namespace RaidReplay
         readonly SupportReport report;
         readonly string directory;
 
-        internal ReplayLog(ManualLogSource source, string directory) : this(source, directory, RuntimeInfo()) {}
+        internal string SptVersion { get; private set; } = "?";
 
-        static string RuntimeInfo()
+        string RuntimeInfo()
         {
             string runtime = $".NET {Environment.Version} | build {typeof(Plugin).Module.ModuleVersionId:N}";
             try
             {
                 var plugins = IL2CPPChainloader.Instance.Plugins;
-                if (plugins.TryGetValue("com.sptushonka.core", out var core))
-                    runtime += $" | SPT {core.Metadata.Version}";
+                if (plugins.TryGetValue(Plugin.SptCoreId, out var core))
+                    SptVersion = core.Metadata.Version.ToString();
+                runtime += $" | SPT {SptVersion}";
                 runtime += $" | EFT {FileVersionInfo.GetVersionInfo(BepInEx.Paths.ExecutablePath).FileVersion}";
                 runtime += $" | Unity {UnityEngine.Application.unityVersion}";
                 var be = typeof(ManualLogSource).Assembly;
@@ -35,11 +36,11 @@ namespace RaidReplay
             return runtime;
         }
 
-        internal ReplayLog(ManualLogSource source, string directory, string runtime)
+        internal ReplayLog(ManualLogSource source, string directory, string runtime = null)
         {
             Game = source;
             this.directory = directory;
-            report = new SupportReport(directory, Plugin.Version, runtime,
+            report = new SupportReport(directory, Plugin.Version, runtime ?? RuntimeInfo(),
                 ex => Game.LogWarning("Raid Replay diagnostic file unavailable • " + ex.GetType().Name));
         }
 

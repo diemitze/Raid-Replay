@@ -19,6 +19,7 @@ namespace RaidReplay
             private readonly List<Item> worn = new List<Item>(48);
             private float nextCheck;
             private bool actionWarning;
+            private bool motionWarning;
 
             public bool EquipmentChanged(Player player, float now, bool refresh)
             {
@@ -129,6 +130,22 @@ namespace RaidReplay
                     Eye = j[0] + look * .1f + Vector3.up * .055f,
                     Look = look.sqrMagnitude > .0001f ? Quaternion.LookRotation(look) : rotation
                 };
+                // These come from movement state even when EFT stops evaluating the mesh.
+                if (!local && !Dead && !motionWarning)
+                {
+                    try
+                    {
+                        pose.Prone = player.IsInPronePose;
+                        pose.Sprint = player.IsSprintEnabled;
+                        pose.Imitation = b.Pelvis?.UseImitation == true;
+                        pose.Stance = Mathf.Clamp01(player.PoseLevel);
+                    }
+                    catch (System.Exception e)
+                    {
+                        motionWarning = true;
+                        Plugin.Log.LogWarning("Состояние движения • " + Index, e);
+                    }
+                }
                 if(!Dead && !actionWarning)
                 {
                     try

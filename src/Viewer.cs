@@ -29,6 +29,8 @@ namespace RaidReplay
         readonly TapeReader tape;
         readonly System.Threading.CancellationTokenSource scan=new();
         readonly Task<BodyTimeline> bodyScan;
+        readonly MotionIndex motion;
+        GameLocomotion locomotion;
         BodyTimeline bodies;
         readonly ModelIndex models;
         readonly string directory;
@@ -117,7 +119,8 @@ namespace RaidReplay
                 {
                     tape=new TapeReader(dir);
                     var token=scan.Token;
-                    bodyScan=Task.Run(()=>TapeReader.ReadDeaths(dir,token),token);
+                    motion=new MotionIndex(info.LocalActor);
+                    bodyScan=Task.Run(()=>TapeReader.ReadDeaths(dir,token,motion),token);
                     shots=library.Shots(info);
                     string location=info.Map.ToLowerInvariant();
                     indoor=location=="interchange" || location.StartsWith("factory") || location.StartsWith("laboratory") || location=="labyrinth";
@@ -154,6 +157,7 @@ namespace RaidReplay
             if(gear!=null){Done=true;return;}
             sound?.Dispose();
             objects?.Dispose();
+            locomotion?.Dispose();
             foreach(var tr in tracks)tr?.Dispose();
             leaving=map.Unload();
         }
@@ -180,6 +184,7 @@ namespace RaidReplay
                     loading.GetAwaiter().GetResult();loading=null;
                     sound=new ReplaySound(directory,world);
                     objects=new ReplayObjects(directory,info,world);
+                    locomotion=new GameLocomotion();
                     try{doors=DoorTape.Load(directory,map.Doors);}
                     catch(Exception error){Plugin.Log.LogWarning("Движение дверей", error);}
                 }
@@ -194,10 +199,16 @@ namespace RaidReplay
                     nextStatus=Time.unscaledTime+30;
                     Plugin.Log.Note($"Playback | loadingSound={sound.Loading} loadingItems={objects.Loading} scanning={!bodyScan.IsCompleted} " + DiagnosticState);
                 }
-                if(sound.Loading || objects.Loading || !bodyScan.IsCompleted)return;
+                if(sound.Loading || objects.Loading || locomotion.Loading || !bodyScan.IsCompleted)return;
                 if(bodies==null)
                 {
-                    if(bodyScan.IsCompletedSuccessfully) bodies=bodyScan.Result;
+                    if(bodyScan.IsCompletedSuccessfully)
+                    {
+                        bodies=bodyScan.Result;
+                        motion.Clips=locomotion.Cycles;
+                        tape.Motion=motion;
+                        Plugin.Log.LogInfo($"Гибридное движение • ботов {motion.Actors}, кадров с застывшими ногами {motion.Samples}");
+                    }
                     else { bodies=new BodyTimeline(); Plugin.Log.LogWarning("Индекс погибших", bodyScan.Exception); }
                     Plugin.Log.LogInfo($"Погибших в записи • {bodies.Bodies.Count}");
                 }
@@ -210,6 +221,11 @@ namespace RaidReplay
                     if(time>=info.Duration) paused=true;
                 }
                 Locate();
+                if(motion.Applied>0 && !reportedClips)
+                {
+                    reportedClips=true;
+                    Plugin.Log.LogInfo($"Анимации EFT • применены к позам ботов при чтении блока • {motion.Applied}");
+                }
                 doors?.Apply(time);
                 if(!started)
                 {
@@ -360,6 +376,7 @@ namespace RaidReplay
             }
             alive.Sort();
         }
+        bool reportedClips;
         void Step(int dir)
         {
             if(alive.Count==0)return;
@@ -545,6 +562,7 @@ namespace RaidReplay
             try
             {
                 inspection?.Dispose();
+                locomotion?.Dispose();
                 sound?.Dispose();
                 objects?.Dispose();
                 if(tracks!=null) foreach(var tr in tracks)tr?.Dispose();
