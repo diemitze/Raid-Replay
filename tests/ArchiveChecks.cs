@@ -9,6 +9,26 @@ namespace RaidReplay
     {
         static void ArchiveChecks(string root)
         {
+            string Fonts(params string[] names) => string.Join("/", ReplayFonts.Candidates(names));
+            Check(Fonts("DejaVu Sans", "Liberation Sans", "Liberation Sans") == "Liberation Sans/DejaVu Sans",
+                "Wine without Windows fonts only tries installed families once");
+            Check(Fonts("Arial", "Bahnschrift") == "Bahnschrift/Arial", "Preserve installed Windows font preference");
+            Check(Fonts("arial") == "arial", "Missing Bahnschrift never reaches Unity");
+            Check(Fonts(null) == "" && Fonts() == "" && Fonts("Other") == "", "Allow the GUI default");
+
+            var escape = new ArchiveEscape();
+            escape.Reset(false);
+            Check(escape.Poll(true, false) && !escape.KeyDown(true), "Escape works without GUI events and fires once");
+            Check(!escape.Poll(true, false) && !escape.Poll(false, false), "Holding and releasing do not repeat Back");
+            Check(escape.KeyDown(true) && !escape.KeyDown(true), "GUI-only Escape works once");
+            escape.Reset(true);
+            Check(!escape.Poll(true, false) && !escape.KeyDown(true), "Ignore held Escape on open");
+            escape.Reset(false);
+            Check(!escape.KeyDown(false) && !escape.Poll(true, true) && !escape.KeyDown(true),
+                "Playback Escape never closes the archive");
+            Check(!escape.Poll(false, false) && escape.Poll(true, false), "Next press closes the archive");
+            Console.WriteLine("PASS • missing fonts, Wine alternatives, IMGUI default and Escape input");
+
             float referenceOffset = 0;
             foreach (int fps in new[] { 30, 60, 120 })
             {

@@ -26,6 +26,7 @@ namespace RaidReplay
         public static readonly Color32 Line = new Color32(185, 202, 206, 54);
         static Texture2D icons, background, tab, activeTab, matte, light, stripe, shade, booth, star;
         static Font fallback;
+        static bool useDefaultFont;
         static GUIStyle style;
         static readonly GUIContent caption = new GUIContent();
         internal static float PageX, PageRight;
@@ -118,6 +119,8 @@ namespace RaidReplay
             foreach (var t in new[] { icons, background, tab, activeTab, matte, light, stripe, shade, booth, star })
                 if (t) Object.Destroy(t);
             if (fallback) Object.Destroy(fallback);
+            fallback = null;
+            useDefaultFont = false;
             style = null;
         }
 
@@ -206,15 +209,47 @@ namespace RaidReplay
             finally { GUI.color = old; }
         }
 
+        static bool HasLetters(Font font) => font && font.HasCharacter('A') && font.HasCharacter('Я');
+
+        static Font SelectFont()
+        {
+            Font face = Array.Find<Font>(Resources.FindObjectsOfTypeAll<Font>(), f => f && f.dynamic &&
+                (f.name == "Bender" || f.name == "Bender-Regular") && HasLetters(f));
+            if (face) return face;
+            if (fallback) return fallback;
+
+            string[] installed = null;
+            try { installed = Font.GetOSInstalledFontNames(); }
+            catch (Exception ex) { Plugin.Log.LogWarning("List UI fonts", ex); }
+            foreach (string name in ReplayFonts.Candidates(installed))
+            {
+                Font candidate = null;
+                try
+                {
+                    candidate = Font.CreateDynamicFontFromOSFont(name, 18);
+                    if (HasLetters(candidate)) return fallback = candidate;
+                }
+                catch (Exception ex) { Plugin.Log.LogWarning("Load UI font " + name, ex); }
+                if (candidate) Object.Destroy(candidate);
+            }
+            // These belong to Unity and must never be destroyed by Release().
+            if (GUI.skin.font) return GUI.skin.font;
+            try { return Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"); }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning("Load built-in UI font", ex);
+                return null; // IMGUI default, without another lookup for each label.
+            }
+        }
+
         static void Format(int size, bool bold, bool wrap = false)
         {
-            if (style == null || !style.font)
+            if (style == null || (!useDefaultFont && !style.font))
             {
-                Font face = Array.Find<Font>(Resources.FindObjectsOfTypeAll<Font>(), f => f && f.dynamic &&
-                    (f.name == "Bender" || f.name == "Bender-Regular") && f.HasCharacter('Я'));
-                if (!face && !fallback)
-                    fallback = Font.CreateDynamicFontFromOSFont(new[] { "Bahnschrift", "Arial" }, 18);
-                style = new GUIStyle(GUIStyle.none) { font = face ? face : fallback ? fallback : GUI.skin.font,
+                Font face = SelectFont();
+                useDefaultFont = !face;
+                Plugin.Log.Note("UI font | " + (face ? face.name : "IMGUI default"));
+                style = new GUIStyle(GUIStyle.none) { font = face,
                     richText = false, clipping = TextClipping.Clip };
             }
             style.fontSize = Mathf.Max(9, Mathf.RoundToInt(size * Scale));

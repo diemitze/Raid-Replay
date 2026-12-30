@@ -27,7 +27,8 @@ namespace RaidReplay
         float noticeUntil;
         Page page;
         TabTransition tabs;
-        bool interactive, escapeHeld, oldestFirst, favoritesOnly, settingsOpen;
+        ArchiveEscape escape;
+        bool interactive, oldestFirst, favoritesOnly, settingsOpen;
         bool ModalOpen => error != null || pendingDelete != null;
 
         public bool Open { get; private set; }
@@ -52,7 +53,7 @@ namespace RaidReplay
                 return;
             }
             Open = true;
-            escapeHeld = Input.GetKey(KeyCode.Escape);
+            escape.Reset(Input.GetKey(KeyCode.Escape));
             lastFrame = Time.frameCount;
             Try(() =>
             {
@@ -147,8 +148,8 @@ namespace RaidReplay
                 if (VisiblePage == Page.Hits) hitView.Update();
             }
             Try(() => character.Update(VisiblePage == Page.Gear && !tabs.Active && !Switching && !ModalOpen));
-            escapeHeld = (resumed || escapeHeld) && Input.GetKey(KeyCode.Escape);
             lastFrame = Time.frameCount;
+            if (escape.Poll(Input.GetKey(KeyCode.Escape), resumed)) Back();
         }
 
         public void Close()
@@ -219,8 +220,7 @@ namespace RaidReplay
                 ev.Use();
                 // Playback may hand control back between Update and this OnGUI.
                 // Its Escape must never close the archive or dismiss a second level.
-                if (!escapeHeld && lastFrame == Time.frameCount) Back();
-                escapeHeld = true;
+                if (escape.KeyDown(lastFrame == Time.frameCount)) Back();
                 return;
             }
             float savedScale = DrawScale;
@@ -356,7 +356,9 @@ namespace RaidReplay
             if (Section(1, Glyph.Person, Language.Pick("СНАРЯЖЕНИЕ", "GEAR"), !settingsOpen && page == Page.Gear)) SelectPage(Page.Gear);
             if (Section(2, Glyph.Aperture, Language.Pick("ПОПАДАНИЯ 3D", "3D HITS"), !settingsOpen && page == Page.Hits)) SelectPage(Page.Hits);
             var back = new Rect(width - 193, 0, 142, 50);
-            Label(back.x, 0, back.width, 50, Language.Pick("НАЗАД", "BACK"), 26, Hot(back) ? Gold : White, false, TextAnchor.MiddleCenter);
+            var backColor = Hot(back) ? Gold : White;
+            Icon(Glyph.Back, back.x + 7, back.center.y, 23, backColor);
+            Label(back.x + 30, 0, back.width - 30, 50, Language.Pick("НАЗАД", "BACK"), 26, backColor, false, TextAnchor.MiddleCenter);
             if (Clicked(back)) Back();
             if (page == Page.Hits && !settingsOpen && selected != null)
             {
