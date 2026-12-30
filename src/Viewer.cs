@@ -96,6 +96,10 @@ namespace RaidReplay
         readonly int opened=Time.frameCount;
         readonly Dictionary<Camera,int> masks=new Dictionary<Camera,int>();
         Task loading,leaving;
+        ScreenFade screenFade;
+        bool firstFrameReady, exitRequested, showUnload;
+        double unloadAt;
+        string unloadStatus;
         Preview inspection;
         Camera Cam=>world.Camera;
         Transform Lens=>Cam.transform;
@@ -111,6 +115,7 @@ namespace RaidReplay
         readonly ReplaySettings settings;
         public Viewer(Library library,ReplayMap map,RaidInfo info,Gear gear,ReplaySettings settings,int kill=-1)
         {
+            screenFade.Reveal();
             this.settings=settings;
             this.map=map; this.info=info; this.gear=gear;
             try
@@ -154,22 +159,49 @@ namespace RaidReplay
         }
         void Leave()
         {
-            if(leaving!=null)return;
+            if(exitRequested)return;
+            exitRequested=true;
+            screenFade.Cover();
+            sound?.Silence();
             Plugin.Log.Note("Leave replay | "+DiagnosticState);
+        }
+        void BeginUnload()
+        {
             if(gear!=null){Done=true;return;}
             sound?.Dispose();
             objects?.Dispose();
             locomotion?.Dispose();
             foreach(var tr in tracks)tr?.Dispose();
+            unloadAt=Time.unscaledTimeAsDouble;
             leaving=map.Unload();
         }
         public void Update()
         {
             if(Done || opened==Time.frameCount)return;
             if(gear==null)SilenceMenu();
-            if(leaving!=null)
+            if(exitRequested)
             {
-                if(leaving.IsCompleted){ if(leaving.IsFaulted)Plugin.Log.LogError("Unload replay", leaving.Exception); Done=true; }
+                if(leaving==null)
+                {
+                    if(screenFade.Covered)BeginUnload();
+                    return;
+                }
+                if(!leaving.IsCompleted)
+                {
+                    // A quick cancellation goes straight back to the archive.
+                    // Only expose progress if unloading actually takes time.
+                    if(!showUnload && Time.unscaledTimeAsDouble-unloadAt>.35)
+                    {
+                        showUnload=true;
+                        screenFade.Reveal();
+                    }
+                    if(!string.IsNullOrEmpty(map.Progress))unloadStatus=map.Progress;
+                    return;
+                }
+                screenFade.Cover();
+                if(!screenFade.Covered)return;
+                if(leaving.IsFaulted)Plugin.Log.LogError("Unload replay", leaving.Exception);
+                Done=true;
                 return;
             }
             if(Input.GetKeyDown(KeyCode.Escape))
@@ -179,6 +211,16 @@ namespace RaidReplay
                 Leave();return;
             }
             if(failure!=null) return;
+            if(firstFrameReady && !started)
+            {
+                if(!screenFade.Covered)return;
+                started=true;
+                hintStart=Time.unscaledTime;
+                screenFade.Reveal();
+                return;
+            }
+            // Keep the first rendered frame still and silent until it is visible.
+            if(started && !screenFade.Clear)return;
             try
             {
                 if(loading!=null)
@@ -257,10 +299,11 @@ namespace RaidReplay
                 if(!started && waitForModels)return;
                 if(!started)
                 {
-                    hintStart=Time.unscaledTime;
+                    world.Render(vision,false,tactical);
+                    FirstFrame();
                     Plugin.Log.Note("Playback started | "+DiagnosticState);
+                    return;
                 }
-                started=true;
                 bool hold=paused || help || seekDrag || waitForModels;
                 sound.Sync(time,rates[speed],hold);
                 if(!hold)PlayReports();
@@ -287,6 +330,12 @@ namespace RaidReplay
                 sound.Report(shot,tr.Model.Audio,indoor,rates[speed],nextReport);
             }
         }
+        void FirstFrame()
+        {
+            if(firstFrameReady)return;
+            firstFrameReady=true;
+            screenFade.Cover();
+        }
         void Inspect()
         {
             if(inspection.Failed) throw new InvalidOperationException(Language.Pick("Игра не смогла загрузить эту модель оружия.", "Could not load this weapon model."));
@@ -299,7 +348,7 @@ namespace RaidReplay
             Lens.rotation=Quaternion.Euler(pitch,yaw,0);
             Lens.position=bounds.center-Lens.forward*Mathf.Max(.17f,bounds.extents.magnitude*3.1f*zoom);
             world.Render(0,true,false);
-            started=true;
+            FirstFrame();
         }
         void Controls()
         {

@@ -12,6 +12,39 @@ namespace RaidReplay
     internal sealed partial class RaidCapture
     {
         bool hitsEnabled;
+        Type fikaObserved;
+        bool friendlyFire = true;
+
+        // Resolve the optional managed override only once the lobby has loaded.
+        // Both ObservedPlayer.ApplyShot (host) and ApplyClientShot (client)
+        // call this once after sending damage, even for melee attacks.
+        void InstallFikaHits()
+        {
+            try
+            {
+                var assembly = Array.Find(AppDomain.CurrentDomain.GetAssemblies(),
+                    a => a.GetName().Name == "Fika.Core");
+                if (assembly == null) return;
+                if (fikaObserved == null)
+                {
+                    var type = assembly.GetType("Fika.Core.Main.Players.ObservedPlayer", true);
+                    var method = AccessTools.DeclaredMethod(type, "ManageAggressor",
+                        new[] { typeof(DamageInfo), typeof(EBodyPart), typeof(EBodyPartColliderType) });
+                    if (method == null || method.IsStatic || !typeof(Player).IsAssignableFrom(type))
+                        throw new MissingMethodException(type.FullName, "ManageAggressor");
+                    hooks.Patch(method, prefix: new HarmonyMethod(typeof(RaidCapture), nameof(FikaHit)));
+                    fikaObserved = type;
+                    Plugin.Log.LogInfo("Fika • включена запись попаданий по другим игрокам");
+                }
+                // Fika does not apply team damage on the receiving side when disabled.
+                friendlyFire = true;
+                var plugin = assembly.GetType("Fika.Core.FikaPlugin", true);
+                var instance = AccessTools.Property(plugin, "Instance").GetValue(null);
+                var settings = AccessTools.Property(plugin, "Settings").GetValue(instance);
+                friendlyFire = (bool)AccessTools.Property(settings.GetType(), "FriendlyFire").GetValue(settings);
+            }
+            catch (Exception ex) { Report(fikaObserved == null ? "нет записи попаданий Fika" : "настройки Fika", ex); }
+        }
 
         void InstallHits()
         {
@@ -46,6 +79,12 @@ namespace RaidReplay
         // Observe the outer hit once, after armor and before HP is distributed.
         // Health ticks and the secondary damage on other parts are not new hits.
         static void BeforeHit(Player __instance, DamageInfo __0, EBodyPart __1, out PendingHit __state)
+            => ObserveHit(__instance, __0, __1, false, out __state);
+
+        static void FikaHit(Player __instance, DamageInfo __0, EBodyPart __1)
+            => ObserveHit(__instance, __0, __1, true, out _);
+
+        static void ObserveHit(Player __instance, DamageInfo __0, EBodyPart __1, bool fromFika, out PendingHit __state)
         {
             __state = null;
             var c = current;
@@ -65,7 +104,11 @@ namespace RaidReplay
                     default: return;
                 }
                 var shooter = __0.Player;
-                if (__instance.ProfileId != c.ownId && shooter?.iPlayer?.ProfileId != c.ownId) return;
+                bool localVictim = __instance.ProfileId == c.ownId;
+                if (!HitTape.Accept(fromFika, c.fikaObserved?.IsInstanceOfType(__instance) == true,
+                    localVictim, !localVictim && shooter?.iPlayer?.ProfileId == c.ownId)) return;
+                if (fromFika && !c.friendlyFire &&
+                    string.Equals(shooter.iPlayer.GroupId, __instance.GroupId, StringComparison.Ordinal)) return;
                 var health = __instance.HealthController;
                 if (health == null || !health.IsAlive) return;
                 var rig = c.Identify(__instance);
@@ -107,6 +150,11 @@ namespace RaidReplay
                     if (pose.ModelId >= 0 && pose.BonePositions?.Length >= 29) record.Pose = pose;
                 }
                 catch (Exception ex) { c.Report("поза при попадании", ex); }
+                if (fromFika)
+                {
+                    c.AddHit(record, true);
+                    return;
+                }
                 __state = new PendingHit { Tape = c.info.Hits, Hit = record, Health = health };
                 __state.Before = ReadHealth(health);
             }
@@ -124,8 +172,13 @@ namespace RaidReplay
                 hit.Measure(__state.Before, ReadHealth(__state.Health));
             }
             catch (Exception ex) { c.Report("распределение урона", ex); }
-            if (__state.Tape.Events.Count < HitTape.Limit) __state.Tape.Events.Add(hit);
-            else if (c.reported.Add("лимит попаданий")) Plugin.Log.LogWarning("Достигнут лимит записи попаданий");
+            c.AddHit(hit, false);
+        }
+
+        void AddHit(HitRecord hit, bool fromFika)
+        {
+            if (!info.Hits.Append(hit, fromFika) && reported.Add("лимит попаданий"))
+                Plugin.Log.LogWarning("Достигнут лимит записи попаданий");
         }
 
         // Save the raid's ammo template values. The user can change mods before playback.

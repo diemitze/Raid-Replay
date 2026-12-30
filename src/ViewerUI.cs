@@ -54,12 +54,12 @@ namespace RaidReplay
             return true;
         }
 
-        double? revealStart;
-        bool revealed;
 
         public void Draw()
         {
             // Use one root-space position for this event, before IMGUI pushes the roster clip.
+            if (Event.current.type != EventType.Repaint &&
+                (exitRequested || started && !screenFade.Clear)) return;
             pointer = Event.current.mousePosition / Scale;
             var matrix = GUI.matrix;
             var color = GUI.color;
@@ -74,7 +74,8 @@ namespace RaidReplay
                 else Picture(new Rect(0, 0, W, H), Background, Color.white);
                 if (leaving != null)
                 {
-                    Text(new Rect(15, H/2 - 30, W - 30, 60), map.Progress, 24, Sand, TextAnchor.MiddleCenter);
+                    if (showUnload)
+                        Text(new Rect(15, H/2 - 30, W - 30, 60), unloadStatus, 24, Sand, TextAnchor.MiddleCenter);
                     return;
                 }
                 if (viewSettings)
@@ -104,7 +105,7 @@ namespace RaidReplay
                 {
                     Box(new Rect(24, 11, W - 48, 62), Surface.Header);
                     Text(new Rect(45, 11, W - 310, 62), ItemText.Name(gear.Template, gear.Name, false), 23, White, TextAnchor.MiddleLeft, true);
-                    if (Button(new Rect(W - 224, 21, 187, 42), Glyph.Archive, Language.Pick("В архив    Esc", "Archive    Esc"))) Done = true;
+                    if (Button(new Rect(W - 224, 21, 187, 42), Glyph.Archive, Language.Pick("В архив    Esc", "Archive    Esc"))) Leave();
                     Box(new Rect(24, H - 82, W - 48, 65), Surface.Header);
                     Text(new Rect(45, H - 82, W - 90, 65), Language.Pick("Мышь с зажатой кнопкой   —   вращать      /      Колесо   —   масштаб      /      ", "Drag to rotate      /      Scroll to zoom      /      ") + Language.Details(gear.Details), 17, White);
                     return;
@@ -119,14 +120,7 @@ namespace RaidReplay
             }
             finally
             {
-                if (!revealed && Event.current.type == EventType.Repaint)
-                {
-                    double now = Time.unscaledTimeAsDouble;
-                    revealStart ??= now;
-                    float alpha = 1 - TabTransition.Fade(now - revealStart.Value);
-                    if (alpha > 0) ArchiveUI.Black(alpha);
-                    else revealed = true;
-                }
+                ArchiveUI.DrawScreenFade(ref screenFade);
                 GUI.matrix = matrix;
                 GUI.color = color;
                 GUI.contentColor = content;

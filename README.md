@@ -1,4 +1,4 @@
-# Raid Replay 1.1.0
+# Raid Replay 1.2.0
 
 [Русская версия](docs/README.ru.md) · [Reporting a problem](docs/Diagnostics.txt)
 
@@ -21,11 +21,14 @@ Raid Replay records your SPT raids and lets you revisit them from the main menu.
 | J / K | Jump to the previous or next kill |
 | Tab, F1 | Toggle tactical view, show all controls |
 
-## What's new in 1.1.0
+## What's new in 1.2.0
 
-- Select a new recording and open **3D Hits**. Choose **Received** or **Dealt**, then select a hit to see the impact and health lost by body part. Drag to rotate and scroll to zoom. Older recordings still play, but lack hit data.
-- Click the star on a raid to add it to **Favorites**. Optional auto cleanup limits the number of regular recordings per profile. It skips favorites and is off by default.
-- Open **Settings** in the archive or press **F1** and select **Settings** during playback to change the interface scale and shot trails.
+- **Archive size.** Open **Settings → Recording and archive** to see how much space this profile's recordings use. The total next to **Delete all recordings** includes favorites. Automatic cleanup still skips favorites.
+- **Smoother navigation.** Scroll the raid and hit lists with the mouse wheel. The raid details stay in place when you switch between the archive and gear. Replay loading fades into the first frame or back to the archive if you cancel.
+- **3D Hits.** The initial camera checks the map for obstacles and tries to show both players. Drag to rotate and use the wheel to zoom. **Reset view** returns to the initial angle. The red dot marks the impact. Yellow arrows indicate the incoming direction when available. The line length is approximate.
+- **Fika.** New recordings can include outgoing hits against other players. When only the other client knows the final HP loss, the attacker sees a dash. Solo play does not require Fika.
+
+Earlier SPT 5 recordings remain playable. Hit review requires recorded hit data. The mod does not add events to old raids. See the [release notes](CHANGELOG.md) for upgrade instructions.
 
 ## Build from source
 

@@ -18,6 +18,20 @@ namespace RaidReplay
 
         internal static string Pick(string ru, string en) => Russian ? ru : en;
 
+        internal static string ArchiveSize(long? bytes)
+        {
+            if(!bytes.HasValue)return "—";
+            double value=bytes.Value;
+            int unit=0;
+            while(value>=1024 && unit<4){ value/=1024; unit++; }
+            string suffix=unit switch {
+                0=>Pick("Б","B"), 1=>Pick("КБ","KB"), 2=>Pick("МБ","MB"),
+                3=>Pick("ГБ","GB"), _=>Pick("ТБ","TB")
+            };
+            string number=value.ToString("0.##",System.Globalization.CultureInfo.InvariantCulture);
+            return (Russian ? number.Replace('.',',') : number)+" "+suffix;
+        }
+
         // Older recordings store these labels in Russian. Keep their on-disk values stable.
         internal static string Saved(string value)
         {

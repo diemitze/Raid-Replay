@@ -147,6 +147,8 @@ namespace RaidReplay
         float hitRange;
         readonly List<int> omitted = new();
         readonly List<(Renderer renderer, Vector3 min, Vector3 max, bool visible)> localMeshes = new();
+        internal readonly List<HitFraming.Box> Obstacles = new();
+        internal HitSight Sight { get; private set; }
         bool boundsReady;
         public bool Covers(Vector3 center, float range)
         {
@@ -158,7 +160,9 @@ namespace RaidReplay
         {
             hitCenter = center;
             hitRange = range;
+            Obstacles.Clear();
             int drawn = 0;
+            float obstacleRange = Math.Max(12,range-20);
             for (int i=0; i<localMeshes.Count; i++)
             {
                 var (renderer, min, max, wasVisible) = localMeshes[i];
@@ -178,8 +182,14 @@ namespace RaidReplay
                 float x = Math.Max(0, Math.Max(min.x-center.x, center.x-max.x));
                 float y = Math.Max(0, Math.Max(min.y-center.y, center.y-max.y));
                 float z = Math.Max(0, Math.Max(min.z-center.z, center.z-max.z));
-                bool visible = x*x+y*y+z*z <= range*range;
+                float d2=x*x+y*y+z*z;
+                bool visible = d2 <= range*range;
                 if (visible) drawn++;
+                // Large combined meshes often enclose entire rooms. Keep local
+                // objects and flat walls/floors, skipping small clutter.
+                if (visible && size2>.6f && (size2<256 || Math.Min(w,Math.Min(h,l))<.5f)
+                    && (h>.35f || w*l>2) && d2<=obstacleRange*obstacleRange)
+                    Obstacles.Add(new HitFraming.Box(min,max));
                 if (visible == wasVisible || !renderer) continue;
                 renderer.enabled = visible;
                 localMeshes[i] = (renderer, min, max, visible);
@@ -208,6 +218,7 @@ namespace RaidReplay
             layer=world.Layer;detail=world.DetailLayer;
             hitCenter=focus;
             hitRange=range;
+            Sight=focus.HasValue ? new HitSight() : null;
             opening=Open(info);
             return opening;
         }
@@ -368,7 +379,11 @@ namespace RaidReplay
                     root.GetComponentsInChildren(true,bodies);
                     foreach(var body in bodies) if(body){body.detectCollisions=false;body.isKinematic=true;}
                     root.GetComponentsInChildren(true,colliders);
-                    foreach(var c in colliders)if(c && c.enabled)c.enabled=false;
+                    foreach(var c in colliders)if(c && c.enabled)
+                    {
+                        if(!cylindersOnly) Sight?.Remember(c);
+                        c.enabled=false;
+                    }
                     root.GetComponentsInChildren(true,renderers);
                     foreach(var r in renderers)
                     {
@@ -485,6 +500,9 @@ namespace RaidReplay
                 Doors.Clear();
                 omitted.Clear();
                 localMeshes.Clear();
+                Obstacles.Clear();
+                Sight?.Clear();
+                Sight=null;
                 boundsReady=false;
                 hitCenter=null;
                 Cylinders.Clear();

@@ -19,7 +19,7 @@ namespace RaidReplay
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class Plugin : BepInEx.Unity.IL2CPP.BasePlugin
     {
-        internal const string Version = "1.1.0";
+        internal const string Version = "1.2.0";
         internal const string SptCoreId = "com.sptushonka.core";
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
@@ -155,7 +155,7 @@ namespace RaidReplay
                 if(info.Hits!=null)
                 {
                     info.Hits.Save(recording.Folder(info));
-                    Log.LogInfo($"Попадания • всего {info.Hits.Events.Count} • по игроку {info.Hits.Incoming}");
+                    Log.LogInfo($"Попадания • всего {info.Hits.Events.Count} • по игроку {info.Hits.Incoming} • по другим через Fika {info.Hits.FikaCount}");
                 }
             }
             catch(Exception e){Log.LogWarning("Не удалось сохранить попадания", e);}

@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using UnityEngine;
 using BepInEx.Configuration;
 using static RaidReplay.ReplayUI;
@@ -74,7 +75,7 @@ namespace RaidReplay
             if(Key(right-221,460,221,Plugin.Log.ReportLabel,enabled:Plugin.Log.ReportAvailable))showReport();
         }
 
-        internal bool Archive(int count,int starred)
+        internal bool Archive(int count,int starred,string size)
         {
             Box(new Rect(x,y,Width,Height),Surface.Modal);
             Section(0,Glyph.Archive,Pick("ЗАПИСЬ И АРХИВ","RECORDING AND ARCHIVE"));
@@ -101,13 +102,24 @@ namespace RaidReplay
                 hint+=Pick("При достижении лимита новая запись заменит самую старую.","At the limit, a new recording replaces the oldest one.");
             Hint(362,hint);
             Fill(new Rect(x+left,y+430,Width-2*left,1),Line);
-            Label(x+left,y+460,315,40,Pick("Всего записей  ·  ","Total recordings  ·  ")+count,18,Muted);
+            Label(x+left,y+460,209,40,Pick("Всего записей  ·  ","Total recordings  ·  ")+count,18,Muted);
+            Label(x+left+210,y+460,116,40,size,18,Sand,true,TextAnchor.MiddleRight);
             return Key(right-304,460,304,Pick("Удалить все записи","Delete all recordings"),count>0 ? Surface.Danger : Surface.Card,count>0,Glyph.Delete);
         }
     }
 
     internal sealed partial class ArchiveUI
     {
+        Task<long?> archiveBytes;
+
+        void MeasureArchive()
+        {
+            var profile=library;
+            var snapshot=all.ToArray();
+            archiveBytes=snapshot.Length==0 ? Task.FromResult<long?>(0)
+                : Task.Run(()=>profile.RecordingBytes(snapshot));
+        }
+
         void DrawSettings(Rect area)
         {
             float x=area.center.x-SettingsUI.Width-10, y=area.center.y-SettingsUI.Height/2+26;
@@ -116,7 +128,9 @@ namespace RaidReplay
                 16,Muted,false,TextAnchor.MiddleRight);
             var recording=new SettingsUI(x,y,settings,interactive);
             var viewing=new SettingsUI(x+SettingsUI.Width+20,y,settings,interactive);
-            if(recording.Archive(all.Count,favorites.Count))pendingDelete=all.ToArray();
+            string size=archiveBytes?.IsCompletedSuccessfully==true ? ArchiveSize(archiveBytes.Result)
+                : archiveBytes?.IsFaulted==true ? "—" : "…";
+            if(recording.Archive(all.Count,favorites.Count,size))pendingDelete=all.ToArray();
             viewing.Playback(Plugin.Log.ShowReport);
         }
     }

@@ -11,7 +11,7 @@ if ($version -notmatch '^(\S+) \[(.+)\]') {throw 'Нужен .NET SDK'}
 $csc=Join-Path "$($Matches[2])\$($Matches[1])" 'Roslyn\bincore\csc.dll'
 $files=@('src\Model.cs','src\Language.cs','src\GearLayout.cs','src\KillTimeline.cs','src\Tape.cs','src\Motion.cs','src\SoundTape.cs','src\GrenadeTape.cs','src\ReplayItems.cs','tests\TapeChecks.cs','tests\MotionChecks.cs','tests\ReplayItemChecks.cs') | ForEach-Object {Join-Path $root $_}
 $files+=@('src\LabCylinders.cs','src\ReplaySettings.cs','src\SettingsLanguage.cs','tests\ArchiveChecks.cs') | ForEach-Object {Join-Path $root $_}
-$files+=@('src\HitTape.cs','src\HitCells.cs','tests\HitChecks.cs') | ForEach-Object {Join-Path $root $_}
+$files+=@('src\HitTape.cs','src\HitCells.cs','src\HitFraming.cs','src\HitZoom.cs','tests\HitChecks.cs') | ForEach-Object {Join-Path $root $_}
 $files+=Join-Path $root 'src\TabTransition.cs'
 $refs=Get-ChildItem "$Game\dotnet\*.dll" | Where-Object { $_.Name -match '^(mscorlib|netstandard|System\.)' -and $_.Name -notlike '*.Native.dll' }
 $libs=@("$managed\UnityEngine.CoreModule.dll","$managed\Il2Cppmscorlib.dll","$Game\BepInEx\core\Il2CppInterop.Runtime.dll","$Game\BepInEx\core\Il2CppInterop.Common.dll")
@@ -106,6 +106,29 @@ try {
         ($hitHook[0].Parameters.ParameterType.FullName -join ',') -ne 'EFT.Ballistics.DamageInfo,EBodyPart,EBodyPartColliderType,System.Single' -or
         ($hitHook[0].CustomAttributes | Where-Object { $_.AttributeType.Name -eq 'SharedBodyAttribute' })) {
         throw 'Изменился метод регистрации попадания EFT.Player.ApplyDamageInfo'
+    }
+    if ('Fika.Core' -in $mod.MainModule.AssemblyReferences.Name) { throw 'Fika должна оставаться необязательной' }
+    $fikaPath=Join-Path $Game 'BepInEx\plugins\Fika\Fika.Core.dll'
+    if (Test-Path -LiteralPath $fikaPath) {
+        $fika=[Mono.Cecil.AssemblyDefinition]::ReadAssembly($fikaPath)
+        try {
+            $observed=$fika.MainModule.GetType('Fika.Core.Main.Players.ObservedPlayer')
+            $target=@($observed.Methods | Where-Object Name -eq ManageAggressor)
+            if ($target.Count -ne 1 -or $target[0].IsStatic -or
+                ($target[0].Parameters.ParameterType.FullName -join ',') -ne 'EFT.Ballistics.DamageInfo,EBodyPart,EBodyPartColliderType') {
+                throw 'Изменился метод Fika ManageAggressor'
+            }
+            foreach ($name in 'ApplyShot','ApplyClientShot') {
+                $body=$observed.Methods.Where({$_.Name -eq $name}).Body
+                $calls=@($body.Instructions | Where-Object { $_.Operand -is [Mono.Cecil.MethodReference] })
+                $send=@($calls | Where-Object {$_.Operand.Name -eq 'SendPlayerPacket'})
+                $hit=@($calls | Where-Object {$_.Operand.Name -eq 'ManageAggressor'})
+                if ($hit.Count -ne 1 -or $send.Count -ne 1 -or $hit[0].Offset -le $send[0].Offset) {
+                    throw "Изменилась обработка попаданий Fika $name"
+                }
+            }
+            Write-Output 'PASS • Fika: один вызов ManageAggressor после отправки у хоста и клиента'
+        } finally { $fika.Dispose() }
     }
     $enums=[Mono.Cecil.AssemblyDefinition]::ReadAssembly("$managed\PlayerEnums.dll")
     try {

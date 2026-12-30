@@ -19,7 +19,7 @@ namespace RaidReplay
         readonly List<RaidInfo> all = new(), favorites = new();
         List<RaidInfo> raids => favoritesOnly ? favorites : all;
         readonly Dictionary<string, Texture2D> images = new Dictionary<string, Texture2D>();
-        readonly Scroller history = new Scroller(), kills = new Scroller();
+        readonly Scroller history = new Scroller(smooth:true), kills = new Scroller();
         RaidInfo selected;
         RaidInfo[] pendingDelete;
         string error;
@@ -69,6 +69,8 @@ namespace RaidReplay
             var keepPage = page;
             Select(null);
             all.AddRange(library.All());
+            archiveBytes = null;
+            if (settingsOpen) MeasureArchive();
             if (oldestFirst) all.Reverse();
             RebuildFavorites();
             page = keepPage;
@@ -131,10 +133,19 @@ namespace RaidReplay
             }
             bool resumed = lastFrame + 1 < Time.frameCount;
             if (resumed) menu.SetBackground(true);
-            // Both previews use the same Unity layer. Keep the old image until it slides
-            // off screen and start loading a new 3D location only after the swipe.
-            if (VisiblePage == Page.History && !(tabs.Active && tabs.Previous == Page.Hits)) portrait.Update();
-            if (VisiblePage == Page.Hits && !tabs.Active) hitView.Update();
+            // Advance once per frame, outside the repeated OnGUI passes.
+            if (!tabs.Active && !ModalOpen && !Switching)
+            {
+                if (VisiblePage == Page.History) history.Advance(Time.unscaledDeltaTime);
+                if (VisiblePage == Page.Hits) hitScroll.Advance(Time.unscaledDeltaTime);
+            }
+            // Freeze previews during a swipe. Never load a scene for a tab
+            // that a more recent click has already queued us to leave.
+            if (!tabs.Active && !pendingPage.HasValue && pendingWatch == null)
+            {
+                if (VisiblePage == Page.History) portrait.Update();
+                if (VisiblePage == Page.Hits) hitView.Update();
+            }
             Try(() => character.Update(VisiblePage == Page.Gear && !tabs.Active && !Switching && !ModalOpen));
             escapeHeld = (resumed || escapeHeld) && Input.GetKey(KeyCode.Escape);
             lastFrame = Time.frameCount;
@@ -152,6 +163,7 @@ namespace RaidReplay
             all.Clear();
             favorites.Clear();
             library = null;
+            archiveBytes = null;
             favoritesOnly = settingsOpen = false;
             history.Offset = 0;
             foreach (var texture in images.Values) if (texture) Object.Destroy(texture);
@@ -211,6 +223,7 @@ namespace RaidReplay
                 escapeHeld = true;
                 return;
             }
+            float savedScale = DrawScale;
             int depth = GUI.depth;
             var matrix = GUI.matrix;
             var color = GUI.color;
@@ -218,16 +231,16 @@ namespace RaidReplay
             bool enabled = GUI.enabled;
             try
             {
+                DrawScale = Scale;
                 GUI.depth = -1000;
                 GUI.enabled = true;
                 GUI.contentColor = GUI.color = Color.white;
                 GUI.matrix = Matrix4x4.identity;
-                if (blackShown) return;
+                if (screenFade.Covered) return;
                 // The map follows its page, but the tab buttons keep the same hit boxes and IDs.
-                int oldX = tabs.Active ? tabs.OutgoingX(slideX, Screen.width) : 0;
-                if (VisiblePage == Page.Hits) hitView.Draw(slideX, tabs.Blur);
-                else if (tabs.Active && tabs.Previous == Page.Hits) hitView.Draw(oldX, tabs.Blur);
-                interactive = !ModalOpen && !Switching;
+                if (VisiblePage == Page.Hits) hitView.Draw(slideX);
+                else if (tabs.Active && tabs.Previous == Page.Hits) hitView.Draw(PreviousX);
+                interactive = !ModalOpen && screenFade.Clear;
                 Header(Screen.width / Scale);
                 if (!Open) return;
                 interactive = !ModalOpen && !tabs.Active && !Switching;
@@ -238,9 +251,17 @@ namespace RaidReplay
                     Watch(selected, -1);
                     return;
                 }
-                if (tabs.Active && ev.type == EventType.Repaint)
-                    DrawPage(tabs.Previous, oldX);
-                DrawPage(VisiblePage, slideX);
+                if (tabs.Active)
+                {
+                    if (ev.type == EventType.Repaint)
+                    {
+                        if (Math.Abs(PreviousX) < slideWidth) DrawPage(tabs.Previous, PreviousX);
+                        if (Math.Abs(slideX) < slideWidth) DrawPage(VisiblePage, slideX);
+                        if (tabs.SharedDetails) DrawFixedDetails();
+                        if (tabs.SharedFooter) Footer(Screen.width / Scale, Screen.height / Scale, VisiblePage);
+                    }
+                }
+                else DrawPage(VisiblePage, 0);
                 interactive = true;
                 if (ModalOpen)
                 {
@@ -250,7 +271,8 @@ namespace RaidReplay
             }
             finally
             {
-                DrawWatchFade();
+                DrawScale = savedScale;
+                DrawScreenFade(ref screenFade);
                 GUI.enabled = enabled;
                 GUI.depth = depth;
                 GUI.matrix = matrix;
@@ -259,16 +281,30 @@ namespace RaidReplay
             }
         }
 
+        void DrawFixedDetails()
+        {
+            // EFT draws the equipment canvas underneath IMGUI. Cover just its
+            // overflow with the matching slice of the menu background.
+            var bounds = ArchiveBounds();
+            var area = Pixels(bounds);
+            float width = Screen.width - slideWidth;
+            GUI.DrawTextureWithTexCoords(new Rect(slideWidth, area.y, width, area.height),
+                Background, new Rect((float)slideWidth / Screen.width, 1 - area.yMax / Screen.height,
+                    width / Screen.width, area.height / Screen.height));
+            GUI.BeginGroup(area);
+            try { Details(DetailsRect(bounds), selected, VisiblePage); }
+            finally { GUI.EndGroup(); }
+        }
+
         void DrawPage(Page shown, int x)
         {
-            GUI.BeginGroup(new Rect(x, 0, Screen.width, Screen.height));
-            var oldBlur = PageBlur;
+            GUI.BeginGroup(new Rect(x, 0, tabs.Active ? slideWidth : Screen.width, Screen.height));
             float oldX = PageX;
             try
             {
-                PageBlur = Event.current.type == EventType.Repaint ? tabs.Blur : default;
+                PageRight = tabs.Active ? slideWidth : 0;
                 PageX = x;
-                Footer(Screen.width / Scale, Screen.height / Scale, shown);
+                if (!tabs.SharedFooter) Footer(Screen.width / Scale, Screen.height / Scale, shown);
                 var bounds = shown == Page.Hits
                     ? new Rect(0, 0, Screen.width / Scale, Screen.height / Scale) : ArchiveBounds();
                 var area = Pixels(bounds);
@@ -286,14 +322,14 @@ namespace RaidReplay
                         if (selected == null) Empty(new Rect(611, 0, bounds.width-611, bounds.height));
                         else Profile(new Rect(611, 0, bounds.width-1170, bounds.height));
                     }
-                    if ((shown == Page.History || shown == Page.Gear) && selected != null)
+                    if (!tabs.SharedDetails && (shown == Page.History || shown == Page.Gear) && selected != null)
                         Details(DetailsRect(bounds), selected, shown);
                 }
                 finally { GUI.EndGroup(); }
             }
             finally
             {
-                PageBlur = oldBlur;
+                PageRight = 0;
                 PageX = oldX;
                 GUI.EndGroup();
             }
@@ -356,7 +392,7 @@ namespace RaidReplay
         void Photo(Rect rect, RaidInfo raid)
         {
             var image = Thumbnail(Location(raid));
-            if (image) MovingPicture(rect, image, ScaleMode.ScaleAndCrop);
+            if (image) Picture(rect, image, Color.white, true);
             else
             {
                 Fill(rect, Ink);
@@ -565,13 +601,26 @@ namespace RaidReplay
         // Only visible rows are drawn, even in an archive with thousands of raids.
         sealed class Scroller
         {
-            public float Offset;
+            readonly SmoothValue motion;
+            float offset;
+            public Scroller(bool smooth=false)
+            {
+                if (smooth) motion = new SmoothValue(.05f);
+            }
+            public float Offset
+            {
+                get => motion?.Current ?? offset;
+                set { offset = value; motion?.Snap(value); }
+            }
+            public void Advance(float seconds) => motion?.Advance(seconds);
             float grip;
             public void Draw(ArchiveUI ui, Rect r, int count, float step, Action<int, float, float> draw)
             {
-                if (count == 0 || r.height < 1) return;
+                if (count == 0) { Offset = 0; return; }
+                if (r.height < 1) return;
                 float total = count * step, max = Mathf.Max(0, total - r.height);
-                Offset = Mathf.Clamp(Offset, 0, max);
+                if (motion != null) motion.Limit(max);
+                else Offset = Mathf.Clamp(Offset, 0, max);
                 int id = GUIUtility.GetControlID(FocusType.Passive);
                 if (max > 0)
                 {
@@ -581,7 +630,8 @@ namespace RaidReplay
                     float y = ev.mousePosition.y / Scale - r.y;
                     if (ui.interactive && ev.type == EventType.ScrollWheel && ui.Hot(r))
                     {
-                        Offset = Mathf.Clamp(Offset + ev.delta.y * 28, 0, max);
+                        if (motion != null) motion.Move(ev.delta.y * 28, 0, max);
+                        else Offset = Mathf.Clamp(Offset + ev.delta.y * 28, 0, max);
                         ev.Use();
                     }
                     var bar = new Rect(r.xMax - 12, r.y, 12, r.height);

@@ -4,44 +4,38 @@ namespace RaidReplay
 {
     internal enum Page { History, Gear, Hits, Settings }
 
-    // A horizontal triangle filter. Grow the radius with speed, keeping adjacent
-    // taps one pixel apart so thin type produces a continuous streak.
-    internal readonly struct SwipeBlur
+    // Only advance on repaint. A switch may release its old resources only
+    // after a fully covered frame has actually been sent to the screen.
+    internal struct ScreenFade
     {
-        public readonly float Strength;
-        public float Radius => 7 * Strength;
-        readonly int reach;
-        readonly float glyphScale;
-        public int Count => 1 + 2 * reach;
+        const double Duration = .180;
+        double position;
+        double? last;
+        bool covering;
+        public bool Covered { get; private set; }
+        public bool Clear => !covering && position <= 0;
 
-        public SwipeBlur(float strength)
+        public void Reveal() => this = new ScreenFade { position = Duration };
+        public void Cover()
         {
-            Strength = strength;
-            reach = (int)Math.Ceiling(7 * strength);
-            float total = (1 + 7 * strength) * (1 + 2 * reach) - reach * (reach + 1);
-            // A little extra opacity compensates for overlap between transparent glyphs.
-            glyphScale = (1 + .4f * strength) / total;
+            if (covering) return;
+            covering = true;
+            last = null;
         }
 
-        public static int Shift(int tap) => (tap & 1) == 0 ? tap / 2 : -(tap + 1) / 2;
-
-        public float OverlayAlpha(int tap)
+        public float Paint(double now)
         {
-            // Source-over alpha is the next weight divided by the accumulated weight
-            // including this tap. This keeps both sides balanced and flat colors unchanged.
-            int d = (tap + 1) / 2;
-            float peak = 1 + Radius;
-            float sum = (tap + 1) * peak - d * (d + 1 - (tap & 1));
-            return (peak - d) / sum;
+            double dt = Math.Clamp(now - (last ?? now), 0, 1d / 30);
+            last = now;
+            position = Math.Clamp(position + (covering ? dt : -dt), 0, Duration);
+            Covered = covering && position >= Duration;
+            return TabTransition.Fade(position);
         }
-
-        public float GlyphAlpha(int tap) =>
-            reach == 0 ? 1 : (1 + Radius - (tap + 1) / 2) * glyphScale;
     }
 
     internal struct TabTransition
     {
-        const double Duration = .160;
+        internal const double Duration = .240;
         double last, elapsed;
         Page target;
         float markerFrom;
@@ -52,21 +46,18 @@ namespace RaidReplay
         float Remaining => 1 - Smooth(elapsed / Duration);
         public float Offset => direction * Remaining;
         public float Marker => (int)target + (markerFrom - (int)target) * Remaining;
-        public SwipeBlur Blur
-        {
-            get
-            {
-                if (!Active) return default;
-                // Normalized velocity of the smoothstep used for the page position.
-                double t = elapsed / Duration;
-                return new SwipeBlur((float)(4 * t * (1 - t)));
-            }
-        }
+        // Only two pages can be visible. A third destination waits for the current
+        // pair to settle. Clicking the outgoing page can reverse immediately.
+        public bool CanStart(Page next) => !Active || next == Previous;
+        public bool SharedDetails => Active &&
+            (Previous == Page.History && target == Page.Gear || Previous == Page.Gear && target == Page.History);
+        public bool SharedFooter => Active && Previous != Page.Hits && target != Page.Hits;
 
         public void Start(Page from, Page to, double now)
         {
-            bool reverse = Active && Previous == to && target == from;
-            markerFrom = from == Page.Settings ? (int)to : Active && !reverse ? Marker : (int)from;
+            if (!CanStart(to)) return;
+            bool reverse = Active;
+            markerFrom = from == Page.Settings ? (int)to : (int)from;
             elapsed = reverse ? Duration - elapsed : 0;
             last = now;
             Previous = from;
@@ -82,7 +73,16 @@ namespace RaidReplay
             last = now;
         }
 
-        // Derive both edges from the same rounded pixel, including the final subpixel.
+        // Always round the same physical edge, even when direction changes
+        // halfway through an odd-width panel.
+        public int IncomingX(int width)
+        {
+            if (!Active) return 0;
+            double travel = direction > 0 ? elapsed : Duration - elapsed;
+            int edge = (int)Math.Round(width * Smooth(travel / Duration));
+            return (direction > 0 ? width : 0) - edge;
+        }
+
         public int OutgoingX(int incoming, int width) => incoming - direction * width;
 
         static float Smooth(double fraction)

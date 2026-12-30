@@ -14,6 +14,7 @@ namespace RaidReplay
         RenderTexture target;
         float nextRender;
         public bool Failed { get; private set; }
+        public bool Loaded => model != null;
         public RenderTexture Image => target;
         public Sprite Badge { get; private set; }
 
@@ -91,7 +92,7 @@ namespace RaidReplay
                 if (Time.unscaledTime < nextRender) return;
                 if (!camera)
                 {
-                    target = new RenderTexture(640, 960, 24, RenderTextureFormat.ARGB32);
+                    if (!target) target = new RenderTexture(640, 960, 24, RenderTextureFormat.ARGB32);
                     camera = CreateCamera(stage, target);
                 }
                 try
@@ -112,18 +113,25 @@ namespace RaidReplay
             Plugin.Log.LogWarning("Портрет бойца", ex);
         }
 
-        public void Dispose()
+        // Keep only the last good frame for the return swipe. The hit scene
+        // uses the same layer and must not inherit the portrait's lights.
+        public void Freeze()
         {
             model?.Dispose();
             model = null;
             if (camera) camera.targetTexture = null;
-            if (target) { target.Release(); Object.Destroy(target); }
             if (stage) { stage.SetActive(false); Object.Destroy(stage); }
             camera = null;
             stage = null;
+            nextRender = 0;
+        }
+
+        public void Dispose()
+        {
+            Freeze();
+            if (target) { target.Release(); Object.Destroy(target); }
             target = null;
             Badge = null;
-            nextRender = 0;
         }
     }
 }

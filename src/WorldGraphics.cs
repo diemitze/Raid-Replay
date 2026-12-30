@@ -232,14 +232,13 @@ namespace RaidReplay
                 if(tactical) QualitySettings.lodBias=oldBias;
             }
         }
-        public void Draw(int vision, SwipeBlur blur = default)
+        public void Draw(int vision)
         {
             if(!target) return;
             var old=GUI.color;
             GUI.color=Color.white;
             var area = new Rect(0,0,Screen.width,Screen.height);
             GUI.DrawTexture(area,target,ScaleMode.StretchToFill,false);
-            ReplayUI.BlurImage(area, target, ScaleMode.StretchToFill, blur);
             GUI.color=old;
         }
         void ClearTarget()

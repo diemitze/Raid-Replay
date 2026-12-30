@@ -153,7 +153,11 @@ namespace RaidReplay
                 Hz = hz == 20 || hz == 60 ? hz : 30
             };
             info.LocalActor = Identify(me).Index;
-            if (hitsEnabled) info.Hits = new HitTape(info.LocalActor);
+            if (hitsEnabled)
+            {
+                info.Hits = new HitTape(info.LocalActor);
+                InstallFikaHits();
+            }
             try { CaptureGear(me.Profile.Inventory?.Equipment); }
             catch (Exception ex) { Report("снаряжение", ex); }
             try
@@ -368,6 +372,8 @@ namespace RaidReplay
                 {
                     try { CaptureKill(victim, attacker, hit, part, info.Actors[rig.Index]); }
                     catch (Exception ex) { Report("сведения об убийстве", ex); }
+                    try { info.Hits?.ConfirmFikaKill(rig.Index, (int)part, hit?.HitPoint); }
+                    catch (Exception ex) { Report("смертельное попадание Fika", ex); }
                 }
                 if (victim.PlayerBones)
                 {

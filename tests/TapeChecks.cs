@@ -511,7 +511,9 @@ namespace RaidReplay
                     var p = hit.Pose.Position;
                     var q = shooter.Position;
                     float range = MathF.Sqrt((q.x-p.x)*(q.x-p.x)+(q.y-p.y)*(q.y-p.y)+(q.z-p.z)*(q.z-p.z));
-                    Console.WriteLine($"Hit {hit.Time:F2} • pair {range:F1} m, model {hit.Pose.ModelId}, attacker model {shooter.ModelId}");
+                    var view=HitFraming.Choose(hit.Pose,shooter,hit.Point,0,0,1800,984,null);
+                    bool framed=VisiblePair(view,hit.Pose,shooter,hit.Point,1800,984);
+                    Console.WriteLine($"Hit {hit.Time:F2} • pair {range:F1} m, model {hit.Pose.ModelId}, attacker model {shooter.ModelId}, both visible={framed}, camera={view.Distance:F2} m");
                 }
                 Console.WriteLine($"Verified pairs {pairs}/{hits.Events.Count}");
             }

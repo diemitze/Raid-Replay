@@ -149,7 +149,7 @@ namespace RaidReplay
         readonly Action<string> warn;
         readonly Action<string, Exception> report;
         const string Meta="raid.json", Star="favorite.rr";
-        static readonly string[] RecordingFiles={"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",HitTape.FileName,Meta,Star};
+        static readonly HashSet<string> RecordingFiles=new(StringComparer.OrdinalIgnoreCase){"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",HitTape.FileName,Meta,Star};
         internal static readonly JsonSerializerOptions Settings=new JsonSerializerOptions
         {
             MaxDepth=48, IncludeFields=true
@@ -228,6 +228,31 @@ namespace RaidReplay
             }
             return removed;
         }
+        // Match the files Delete owns, including older recordings and favorites.
+        // Read directory metadata only. Never follow links or include user files.
+        public long? RecordingBytes(RaidInfo[] raids)
+        {
+            long bytes=0;
+            try
+            {
+                foreach(var raid in raids)
+                {
+                    var folder=new DirectoryInfo(Folder(raid));
+                    foreach(var file in folder.EnumerateFiles())
+                    {
+                        if(!RecordingFiles.Contains(file.Name))continue;
+                        if((file.Attributes&FileAttributes.ReparsePoint)!=0)return null;
+                        bytes=checked(bytes+file.Length);
+                    }
+                }
+                return bytes;
+            }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or OverflowException)
+            {
+                return null;
+            }
+        }
+
         public void Delete(RaidInfo data)
         {
             string dir=Folder(data);

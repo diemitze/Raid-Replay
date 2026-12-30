@@ -71,6 +71,38 @@ namespace RaidReplay
         public HitTape(int local) => this.local = local;
         public bool IsIncoming(HitRecord hit) => hit.Victim == local;
 
+        // A remote player's HP changes later, on their machine. Never infer HP
+        // loss from predicted damage or from the next replicated health update.
+        public int FikaCount { get; private set; }
+        readonly Dictionary<int, HitRecord> lastFikaHit = new();
+
+        public static bool Accept(bool fromFika, bool observed, bool localVictim, bool localShooter)
+        {
+            if (localVictim) return !fromFika;
+            // Only one source per victim. Do not merge pellets by time or position.
+            return localShooter && observed == fromFika;
+        }
+
+        public bool Append(HitRecord hit, bool fromFika)
+        {
+            if (Events.Count >= Limit) return false;
+            if (fromFika)
+            {
+                hit.ShooterActor = local;
+                lastFikaHit[hit.Victim] = hit;
+                FikaCount++;
+            }
+            Events.Add(hit);
+            return true;
+        }
+
+        public void ConfirmFikaKill(int victim, int part, Vector3? point)
+        {
+            if (!lastFikaHit.Remove(victim, out var hit) || hit.Part != part ||
+                hit.Point is not Vector3 p || point is not Vector3 q) return;
+            if (p.x == q.x && p.y == q.y && p.z == q.z) hit.Lethal = true;
+        }
+
         public static int ShooterIndex(RaidInfo raid, HitRecord hit)
         {
             if (hit.Victim != raid.LocalActor) return raid.LocalActor;
