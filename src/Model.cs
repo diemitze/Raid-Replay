@@ -12,6 +12,7 @@ namespace RaidReplay
         public string Map = "", MapKey = "", Result = "ДЕЗЕРТИР";
         public DateTime Ended = DateTime.Now;
         public int Hz = 30, LocalActor;
+        public bool Clip;
         public float Duration;
         public float Weight = -1;
         public string Health, Hydration, Energy;

@@ -109,6 +109,7 @@ namespace RaidReplay
         readonly Dictionary<int,Transform[]> rigs=new Dictionary<int,Transform[]>();
         readonly Dictionary<int,int> current=new Dictionary<int,int>();
         int nextId;
+        readonly Dictionary<string,int> saved=new Dictionary<string,int>();
         public ModelCapture(string dir,RaidInfo info)
         {
             this.info=info;
@@ -160,7 +161,15 @@ namespace RaidReplay
                         break;
                     }
                 }
-                current[actor]=ids.TryGetValue(equipped,out int hit) ? hit : Save(equipped);
+                // Only equipped weapons: a hand prop is not part of the outfit bytes.
+                int Reuse(int slot)
+                {
+                    if(slot<0) return Save(slot);
+                    string key=slot+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+                    if(!saved.TryGetValue(key,out int id)) saved[key]=id=Save(slot);
+                    return id;
+                }
+                current[actor]=ids.TryGetValue(equipped,out int hit) ? hit : Reuse(equipped);
                 if(equipped<0 && hands?.Item is { } prop)
                 {
                     string key=prop.UsePrefab?.path?.ToLowerInvariant();

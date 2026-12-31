@@ -38,7 +38,8 @@ namespace RaidReplay
         ReplaySound sound;
         ReplayObjects objects;
         readonly Dictionary<AudioSource,bool> music = new();
-        float musicCheck,groupCheck;
+        float musicCheck;
+        bool scanAudio=true;
         bool musicWarning;
         void SilenceMenu()
         {
@@ -60,9 +61,9 @@ namespace RaidReplay
                         Remember(gui._musicPlayer?._sourceA);
                         Remember(gui._musicPlayer?._sourceB);
                     }
-                    if(Time.unscaledTime>=groupCheck)
+                    if(scanAudio)
                     {
-                        groupCheck=Time.unscaledTime+2;
+                        scanAudio=false;
                         var group=gui ? gui.MusicMixerGroup : null;
                         foreach(var source in Resources.FindObjectsOfTypeAll<AudioSource>())
                         {
@@ -231,16 +232,18 @@ namespace RaidReplay
                 {
                     if(!loading.IsCompleted)return;
                     loading.GetAwaiter().GetResult();loading=null;
+                    scanAudio=true;
                     if(map.Cylinders.Count>0)
                     {
                         int bursts=map.Cylinders.Match(shots);
                         Plugin.Log.Note($"Lab cylinders | models={map.Cylinders.Count} explosions={bursts}");
                     }
-                    sound=new ReplaySound(directory,world);
+                    sound=new ReplaySound(directory,world){Muted=settings.Muted.Value};
                     objects=new ReplayObjects(directory,info,world,tape,shots);
                     if(gear==null)locomotion=new GameLocomotion(info);
                     try{doors=DoorTape.Load(directory,map.Doors);}
                     catch(Exception error){Plugin.Log.LogWarning("Движение дверей", error);}
+                    if(gear==null) Restore();
                 }
                 if(gear!=null) {Inspect();return;}
                 if(Time.unscaledTime>=checkScenes)
@@ -376,6 +379,7 @@ namespace RaidReplay
             if(Input.GetKeyDown(KeyCode.G)) settings.Trajectories.Value=!settings.Trajectories.Value;
             if(tactical && Input.GetKeyDown(KeyCode.LeftBracket)) Brighten(-10);
             if(tactical && Input.GetKeyDown(KeyCode.RightBracket)) Brighten(10);
+            if(Input.GetKeyDown(KeyCode.N)) JumpDeath();
             if(Input.GetKeyDown(KeyCode.J)) JumpKill(false);
             if(Input.GetKeyDown(KeyCode.K)) JumpKill(true);
         }
@@ -402,6 +406,28 @@ namespace RaidReplay
             brightnessUntil=Time.unscaledTime+2;
         }
         void Tactical(){tactical=!tactical;map.SetTactical(tactical);}
+        bool restored;
+        void Restore()
+        {
+            speed=settings.Speed.Value;
+            if(settings.Vision.Value!=0 && world.TryVision(settings.Vision.Value)) vision=settings.Vision.Value;
+            if(settings.Tactical.Value) Tactical();
+            restored=true;
+        }
+        // A replay closed while loading must not overwrite the saved choices with defaults.
+        void Remember()
+        {
+            if(!restored)return;
+            settings.Speed.Value=speed;
+            settings.Vision.Value=vision;
+            settings.Muted.Value=sound.Muted;
+            settings.Tactical.Value=tactical;
+        }
+        float DeathTime => bodies!=null && bodies.Bodies.TryGetValue(info.LocalActor,out var body) ? body.Start : -1;
+        void JumpDeath()
+        {
+            if(DeathTime>=0) Seek(Mathf.Max(0,DeathTime-2));
+        }
         void Vision()
         {
             for(int attempt=0;attempt<3;attempt++)
@@ -689,6 +715,7 @@ namespace RaidReplay
         {
             if(closed)return;
             closed=true;
+            Remember();
             renderGate?.Dispose();
             scan.Cancel();scan.Dispose();
             foreach(var pair in music) if(pair.Key) pair.Key.mute=pair.Value;

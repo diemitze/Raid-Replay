@@ -17,12 +17,14 @@ namespace RaidReplay
         string popupTitle,popupDetail,staging;
         Color popupTint;
         volatile bool saveFailed,saveDone;
+        bool writerWarned;
 
         void BeginClips(RaidInfo info)
         {
             clipRaid=info;
             recordFrom=-1;
             popupUntil=0;
+            saveDone=saveFailed=writerWarned=false;
             staging=Path.Combine(home,"Raids",profile,"staging");
             if(Directory.Exists(staging)) Directory.Delete(staging,true);
             Directory.CreateDirectory(staging);
@@ -33,6 +35,12 @@ namespace RaidReplay
         {
             if(clipRaid==null || tape==null) return;
             float now=tape.LastTime;
+            if(tape.Error!=null && !writerWarned)
+            {
+                writerWarned=true;
+                Log.LogWarning("Clip recording stopped",tape.Error);
+                Show(Language.Pick("Запись остановлена", "Recording stopped"),Language.Pick("Буфер ещё можно сохранить", "The buffer can still be saved"),ReplayUI.Red);
+            }
             if(Input.GetKeyDown(settings.ShortKey.Value)) SaveLast(now,settings.ShortClip.Value);
             else if(Input.GetKeyDown(settings.LongKey.Value)) SaveLast(now,settings.LongClip.Value);
             else if(Input.GetKeyDown(settings.RecordKey.Value))
@@ -51,7 +59,7 @@ namespace RaidReplay
 
         void SaveLast(float now,int seconds)
         {
-            SaveClip(Math.Max(0,now-seconds),"КЛИП");
+            if(!SaveClip(Math.Max(0,now-seconds),"КЛИП")) return;
             int length=Math.Min(seconds,(int)now);
             Show(Language.Pick("Клип сохраняется", "Saving clip"),
                 Language.Pick($"Последние {length} с", $"Last {length} s"),ReplayUI.Sand);
@@ -60,13 +68,13 @@ namespace RaidReplay
         void StopClip()
         {
             string length=ReplayUI.Clock(tape.LastTime-recordFrom);
-            SaveClip(recordFrom,"КЛИП");
+            bool queued=SaveClip(recordFrom,"КЛИП");
             recordFrom=-1;
             tape.Hold(float.MaxValue);
-            Show(Language.Pick("Клип сохраняется", "Saving clip"),length,ReplayUI.Sand);
+            if(queued) Show(Language.Pick("Клип сохраняется", "Saving clip"),length,ReplayUI.Sand);
         }
 
-        void SaveClip(float from,string result)
+        bool SaveClip(float from,string result)
         {
             try
             {
@@ -81,7 +89,7 @@ namespace RaidReplay
                 Log.LogInfo($"Clip snapshot | {timer.Elapsed.TotalMilliseconds:0.0} ms on the game thread");
                 var library=recording;
                 int limit=settings.AutoClean.Value ? settings.Limit.Value : 0;
-                tape.Take(from,chunks=>
+                bool queued=tape.Take(from,chunks=>
                 {
                     var task=Task.Run(()=>
                     {
@@ -95,8 +103,10 @@ namespace RaidReplay
                     });
                     lock(saves) saves.Add(task);
                 });
+                if(!queued) saveFailed=true;
+                return queued;
             }
-            catch(Exception e) { saveFailed=true; Log.LogWarning("Clip save", e); }
+            catch(Exception e) { saveFailed=true; Log.LogWarning("Clip save", e); return false; }
         }
 
         void EndClips(RaidInfo info)
@@ -121,22 +131,17 @@ namespace RaidReplay
                 tape=null;
                 clipRaid=null;
                 recordFrom=-1;
-                try
+                try { visuals?.Dispose(); }
+                catch(Exception e) { Log.LogWarning("Завершение записи моделей", e); }
+                visuals=null;
+                string folder=staging;
+                Finishing(()=>
                 {
                     // Waits for the writer thread, which starts the pending saves.
                     saved?.Dispose();
                     lock(saves) { Task.WaitAll(saves.ToArray()); saves.Clear(); }
-                }
-                finally
-                {
-                    try { visuals?.Dispose(); }
-                    finally
-                    {
-                        visuals=null;
-                        try { Directory.Delete(staging,true); }
-                        catch(Exception e) { Log.LogWarning("Clip cleanup", e); }
-                    }
-                }
+                    Directory.Delete(folder,true);
+                });
             }
         }
 

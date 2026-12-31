@@ -17,7 +17,11 @@ namespace RaidReplay
         readonly MenuButton menu;
         readonly string versionLabel = $"SPT {Plugin.Log.SptVersion}    |    RAID REPLAY {Plugin.Version}";
         readonly List<RaidInfo> all = new(), favorites = new();
-        List<RaidInfo> raids => favoritesOnly ? favorites : all;
+        readonly List<RaidInfo> filtered = new();
+        bool clipsOnly;
+        string mapFilter;
+        List<RaidInfo> raids => filtered;
+        static bool IsClip(RaidInfo raid) => raid.Clip || raid.Result == "КЛИП";
         readonly Dictionary<string, Texture2D> images = new Dictionary<string, Texture2D>();
         readonly Scroller history = new Scroller(smooth:true), kills = new Scroller();
         RaidInfo selected;
@@ -63,6 +67,12 @@ namespace RaidReplay
             });
         }
 
+        internal void Refresh()
+        {
+            if (!Open || library == null || pendingDelete != null) return;
+            Try(() => Reload(selected == null ? 0 : Math.Max(0, raids.IndexOf(selected))));
+        }
+
         void Reload(int index)
         {
             all.Clear();
@@ -82,12 +92,39 @@ namespace RaidReplay
         {
             favorites.Clear();
             foreach (var raid in all) if (raid.Favorite) favorites.Add(raid);
+            RebuildList();
         }
 
-        void Filter(bool onlyStars)
+        void RebuildList()
         {
-            if (favoritesOnly == onlyStars) return;
+            // The last recording of a map may have just been deleted.
+            if (mapFilter != null && !all.Exists(r => Location(r) == mapFilter)) mapFilter = null;
+            filtered.Clear();
+            foreach (var raid in favoritesOnly ? favorites : all)
+                if ((!clipsOnly || IsClip(raid)) && (mapFilter == null || Location(raid) == mapFilter)) filtered.Add(raid);
+        }
+
+        void Filter(bool onlyStars, bool onlyClips = false)
+        {
+            if (favoritesOnly == onlyStars && clipsOnly == onlyClips) return;
             favoritesOnly = onlyStars;
+            clipsOnly = onlyClips;
+            Refilter();
+        }
+
+        void CycleMap()
+        {
+            var maps = new List<string>();
+            foreach (var raid in all) if (!maps.Contains(Location(raid))) maps.Add(Location(raid));
+            maps.Sort(StringComparer.Ordinal);
+            int next = maps.IndexOf(mapFilter) + 1;
+            mapFilter = next < maps.Count ? maps[next] : null;
+            Refilter();
+        }
+
+        void Refilter()
+        {
+            RebuildList();
             history.Offset = 0;
             if (selected == null || !raids.Contains(selected))
                 Select(raids.Count == 0 ? null : raids[0]);
@@ -165,7 +202,9 @@ namespace RaidReplay
             favorites.Clear();
             library = null;
             archiveBytes = null;
-            favoritesOnly = settingsOpen = false;
+            favoritesOnly = clipsOnly = settingsOpen = false;
+            mapFilter = null;
+            filtered.Clear();
             history.Offset = 0;
             foreach (var texture in images.Values) if (texture) Object.Destroy(texture);
             images.Clear();
@@ -407,10 +446,12 @@ namespace RaidReplay
         {
             Box(rect);
             Fill(new Rect(1, 1, rect.width-2, 70), new Color32(16, 25, 30, 240));
-            if (Button(new Rect(17, 17, 191, 37), Glyph.None, Language.Pick("ВСЕ РЕЙДЫ", "ALL RAIDS") + "   " + all.Count,
-                favoritesOnly ? Surface.Card : Surface.Solid)) Filter(false);
-            if (Button(new Rect(215, 17, 219, 37), Glyph.Star, Language.Pick("ИЗБРАННОЕ", "FAVORITES") + "   " + favorites.Count,
+            if (Button(new Rect(17, 17, 146, 37), Glyph.None, Language.Pick("ВСЕ", "ALL") + "   " + all.Count,
+                favoritesOnly || clipsOnly ? Surface.Card : Surface.Solid)) Filter(false);
+            if (Button(new Rect(169, 17, 189, 37), Glyph.Star, Language.Pick("ИЗБРАННОЕ", "FAVORITES") + "   " + favorites.Count,
                 favoritesOnly ? Surface.Solid : Surface.Card)) Filter(true);
+            if (Button(new Rect(364, 17, 117, 37), Glyph.None, Language.Pick("КЛИПЫ", "CLIPS"),
+                clipsOnly ? Surface.Solid : Surface.Card)) Filter(false, true);
             var order = new Rect(rect.width - 106, 17, 85, 37);
             Box(order, Hot(order) ? Surface.Hot : Surface.Card);
             Label(order.x, order.y, 85, 37, Language.Pick("Дата", "Date") + (oldestFirst ? " ↑" : " ↓"), 17, Muted, false, TextAnchor.MiddleCenter);
@@ -419,9 +460,13 @@ namespace RaidReplay
                 oldestFirst = !oldestFirst;
                 all.Reverse();
                 favorites.Reverse();
+                filtered.Reverse();
                 history.Offset = 0;
             }
-            Label(28, 71, 240, 38, Language.Pick("Локация", "Location"), 17, Sand);
+            var place = new Rect(20, 71, 300, 38);
+            Label(28, 71, 290, 38, mapFilter == null ? Language.Pick("Локация: все", "Location: all") : MapName(mapFilter),
+                17, Hot(place) ? Gold : Sand);
+            if (Clicked(place)) CycleMap();
             Label(398, 71, 105, 38, Language.Pick("Время", "Time"), 17, Sand, false, TextAnchor.MiddleCenter);
             Label(504, 71, 88, 38, Language.Pick("Убийства", "Kills"), 16, Sand, false, TextAnchor.MiddleCenter);
             var area = new Rect(2, 109, rect.width-4, rect.height-112);
@@ -457,7 +502,8 @@ namespace RaidReplay
             Box(r);
             var center = r.center;
             Icon(Glyph.Camera, center.x - 34, center.y - 60, 68, Sand);
-            Label(r.x, center.y - 22, r.width, 40, favoritesOnly ? Language.Pick("В избранном пока пусто", "No favorites yet")
+            Label(r.x, center.y - 22, r.width, 40, all.Count > 0 && (clipsOnly || mapFilter != null) ? Language.Pick("Нет подходящих записей", "No matching recordings")
+                : favoritesOnly ? Language.Pick("В избранном пока пусто", "No favorites yet")
                 : Language.Pick("Пока нет записей", "No recordings yet"), 26, White, true, TextAnchor.MiddleCenter);
             string hint = favoritesOnly ? Language.Pick("Нажмите звезду рядом с рейдом на вкладке «Все рейды».", "Click the star next to a raid in All raids.")
                 : settings.Record.Value ? Language.Pick("Здесь появятся завершённые рейды.", "Completed raids will appear here.")

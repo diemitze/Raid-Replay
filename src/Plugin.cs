@@ -1,4 +1,5 @@
 using System;
+using System.Threading.Tasks;
 using System.IO;
 using System.Reflection;
 using BepInEx;
@@ -24,6 +25,7 @@ namespace RaidReplay
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
         internal static ConfigEntry<bool> Distant;
+        internal static ConfigEntry<int> FullDetail;
         ConfigEntry<bool> record;
         ReplaySettings settings;
         string home;
@@ -54,6 +56,9 @@ namespace RaidReplay
             {
                 Log.Note("Loading plugin");
                 (hz,record,Distant)=RecordingConfig.Bind(Config);
+                FullDetail=Config.Bind("Recording","Full animation detail metres",60,new ConfigDescription(
+                    "Characters farther than this from you have their animation read 10 times a second. 0 reads everyone at the full rate.",
+                    new AcceptableValueRange<int>(0,1000)));
                 Language.Update(System.Globalization.CultureInfo.CurrentUICulture.Name);
                 settings=new ReplaySettings(Config,record,hz);
                 hooks=new Harmony("local.raidreplay.preview");
@@ -93,6 +98,7 @@ namespace RaidReplay
         void Begin(RaidInfo info)
         {
             Log.Note($"Recording start | map={ReplayLog.Map(info.Map)} Hz={info.Hz} distant={Distant.Value}");
+            WaitForSave();
             StopViewer();
             archive.Close();
             recording=Storage();
@@ -147,9 +153,32 @@ namespace RaidReplay
             lighting=null;
             try {visuals?.Dispose();}
             catch(Exception e){Log.LogWarning("Завершение записи моделей", e);}
-            finally {visuals=null; saved?.Dispose();}
-            if(saved==null || saved.Frames==0){ Log.LogWarning("No frames to save");return; }
-            info.Duration=saved.LastTime;
+            visuals=null;
+            var library=recording;
+            int lost=dropped;
+            // Only plain data from here on, so the game does not wait for the disk.
+            Finishing(()=>Save(info,library,saved,sound,light,motion,lost));
+        }
+        Task finishing;
+        void Finishing(Action work)
+        {
+            finishing=Task.Run(()=>
+            {
+                try { work(); }
+                catch(Exception e) { Log.LogError("Не удалось сохранить рейд", e); }
+            });
+        }
+        void WaitForSave()
+        {
+            finishing?.Wait();
+            finishing=null;
+        }
+        void Save(RaidInfo info,Library recording,TapeWriter saved,EffectCapture sound,FilmLighting light,DoorTape motion,int dropped)
+        {
+            saved?.Dispose();
+            if(saved?.Error!=null) Log.LogError("Запись оборвалась, сохраняется записанная часть", saved.Error);
+            if(saved==null || (saved.Error==null ? saved.LastTime : saved.SavedTime)<=0){ Log.LogWarning("No frames to save");return; }
+            info.Duration=saved.Error==null ? saved.LastTime : saved.SavedTime;
             try{sound?.Finish(recording.Folder(info));}
             catch(Exception e){Log.LogWarning("Не удалось сохранить звуки", e);}
             try{light?.Save(recording.Folder(info));}
@@ -200,6 +229,12 @@ namespace RaidReplay
                 capture.Update();
                 if(capture.Active) ClipKeys();
                 if(capture.Active || !archiveEnabled)return;
+                // The list was read before the last raid finished saving.
+                if(finishing is {IsCompleted:true} && viewer==null)
+                {
+                    finishing=null;
+                    archive.Refresh();
+                }
                 ReplayUI.ScalePercent=settings.Zoom.Value;
                 if (Time.unscaledTime >= languageCheck)
                 {
@@ -246,6 +281,7 @@ namespace RaidReplay
             if(ReplayLoop.Owner==this) ReplayLoop.Owner=null;
             void Safe(Action action){try{action();}catch(Exception e){Log.LogWarning("Shutdown",e);}}
             Safe(()=>capture?.Dispose());
+            Safe(WaitForSave);
             Safe(StopViewer);
             Safe(()=>archive?.Dispose());
             Safe(ReplayUI.Release);

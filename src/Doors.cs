@@ -19,11 +19,12 @@ namespace RaidReplay
         sealed class Track
         {
             public Transform Target;
+            public float Polled, Moved=-10;
             public readonly List<Key> Keys=new List<Key>();
         }
         readonly Dictionary<string,Track> tracks=new Dictionary<string,Track>();
         const int Limit=300000;
-        int total;
+        int total, turn;
         float last=-1;
         public int Count=>tracks.Count;
         public static string Id(Door door)
@@ -48,9 +49,15 @@ namespace RaidReplay
         public void Sample(float now)
         {
             if(now-last<.042f || total>=Limit-1)return;
+            turn=(turn+1)&3;
+            int n=0;
             foreach(var tr in tracks.Values)
             {
-                if(!tr.Target)continue;
+                // A still door is read every fourth sample, a moving one every time.
+                bool skip=(n++&3)!=turn && tr.Keys.Count>0 && now-tr.Moved>2;
+                if(skip || !tr.Target)continue;
+                float polled=tr.Polled;
+                tr.Polled=now;
                 var pose=new Key{Time=now,Position=tr.Target.localPosition,Rotation=tr.Target.localRotation};
                 var keys=tr.Keys;
                 if(keys.Count!=0)
@@ -58,9 +65,10 @@ namespace RaidReplay
                     var before=keys[keys.Count-1];
                     if((before.Position-pose.Position).sqrMagnitude<.000001f &&
                         Mathf.Abs(Quaternion.Dot(before.Rotation,pose.Rotation))>.999999f)continue;
-                    if(before.Time<last)
+                    tr.Moved=now;
+                    if(before.Time<polled)
                     {
-                        before.Time=last;
+                        before.Time=polled;
                         keys.Add(before);
                         total++;
                     }

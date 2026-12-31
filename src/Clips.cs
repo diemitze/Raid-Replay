@@ -19,7 +19,7 @@ namespace RaidReplay
             this.to=to;
             Info=new RaidInfo
             {
-                Version=raid.Version,Map=raid.Map,MapKey=raid.MapKey,Result=result,Hz=raid.Hz,LocalActor=raid.LocalActor,
+                Clip=true,Version=raid.Version,Map=raid.Map,MapKey=raid.MapKey,Result=result,Hz=raid.Hz,LocalActor=raid.LocalActor,
                 Weight=raid.Weight,Health=raid.Health,Hydration=raid.Hydration,Energy=raid.Energy,
                 Actors=new List<Actor>(raid.Actors),Equipment=raid.Equipment,EquipmentSnapshot=raid.EquipmentSnapshot,
                 HandProps=new Dictionary<int,string>(raid.HandProps)
@@ -88,7 +88,7 @@ namespace RaidReplay
             float from=chunks[0].Start;
             Trim(from);
             string dir=lib.Folder(Info);
-            if(limit>0) lib.TrimForNext(limit);
+            if(limit>0) lib.TryTrim(limit);
             Directory.CreateDirectory(dir);
             try
             {

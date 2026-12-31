@@ -270,6 +270,11 @@ namespace RaidReplay
                     foreach (var f in objects.Flights)
                         if (f.Points.Count > 0)
                             Disc(new Vector2(bar.x + bar.width * Mathf.Clamp01(f.Start / Mathf.Max(.01f, info.Duration)), bar.yMax + 8), 7, GrenadeTint(f.Kind));
+                if (DeathTime >= 0)
+                {
+                    float x = bar.x + bar.width * Mathf.Clamp01(DeathTime / Mathf.Max(.01f, info.Duration));
+                    Fill(new Rect(x - 2, bar.y - 9, 4, bar.height + 18), Gold);
+                }
                 for (int i = 0; i < timeline.Points.Length; ++i)
                 {
                     var point = new Vector2(bar.x + timeline.Points[i], bar.center.y);
@@ -373,7 +378,7 @@ namespace RaidReplay
         void Instructions()
         {
             Fill(new Rect(0,0,W,H),new Color(0,0,0,.62f));
-            var modal=new Rect(W/2-414,H/2-335,828,669);
+            var modal=new Rect(W/2-414,H/2-352,828,704);
             Box(modal, Surface.Modal);
             float x=modal.x+28,y=modal.y+18;
             Text(new Rect(x,y,660,51),Language.Pick("УПРАВЛЕНИЕ ПОВТОРОМ", "REPLAY CONTROLS"),24,Sand,TextAnchor.MiddleLeft,true);
@@ -395,6 +400,7 @@ namespace RaidReplay
             RowText(Language.Pick("Стрелки влево и вправо", "Left / right arrows"),Language.Pick("Перемотка на пять секунд", "Seek five seconds back or forward"));
             RowText(Language.Pick("Запятая   /   точка", "Comma   /   period"),Language.Pick("Шаг назад или вперёд на один интервал записи", "Step back or forward one recording interval"));
             RowText(Language.Pick("J   /   K   /   ЛКМ по метке", "J   /   K   /   Click marker"),Language.Pick("Перейти за две секунды до убийства", "Jump to two seconds before a kill"));
+            RowText("N",Language.Pick("Перейти за две секунды до вашей смерти", "Jump to two seconds before your death"));
             RowText("H   /   F1   /   Esc",Language.Pick("Скрыть панели   /   справка   /   вернуться", "Hide panels   /   help   /   back"));
             Text(new Rect(x,y+5,690,39),Language.Pick("Бирюзовый — вы      •      Красный — ЧВК      •      Золотой — остальные", "Teal — you      •      Red — PMCs      •      Gold — others"),16,Muted);
             if(Button(new Rect(x,modal.yMax-70,240,44),Glyph.None,Language.Pick("Настройки", "Settings"),modal:true))viewSettings=true;

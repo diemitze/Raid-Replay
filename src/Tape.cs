@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO.Compression;
 using System.Collections.Concurrent;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using System.Text.Json;
 
@@ -282,6 +283,16 @@ namespace RaidReplay
             File.WriteAllText(part,JsonSerializer.Serialize(info,Settings));
             File.Move(part,Path.Combine(dir,Meta));
         }
+        // Cleanup before a clip must not cost the clip.
+        internal void TryTrim(int limit)
+        {
+            try { TrimForNext(limit); }
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException)
+            {
+                report?.Invoke("Auto cleanup",e);
+                warn("Auto cleanup: "+e.Message);
+            }
+        }
         public List<Shot> Shots(RaidInfo data)
         {
             var shots=new List<Shot>();
@@ -386,8 +397,11 @@ namespace RaidReplay
             {
                 var rows=new byte[members.Count][];
                 for(int k=0;k<rows.Length;k++) rows[k]=new byte[length];
+                int at=(int)r.BaseStream.Position;
+                if((long)at+(long)length*rows.Length>block.Length) throw new EndOfStreamException();
                 for(int i=0;i<length;i++)
-                    for(int k=0;k<rows.Length;k++) rows[k][i]=r.ReadByte();
+                    for(int k=0;k<rows.Length;k++) rows[k][i]=block[at++];
+                r.BaseStream.Position=at;
                 for(int k=0;k<rows.Length;k++)
                 {
                     if(k>0) Restore(rows[k],rows[k-1]);
@@ -476,12 +490,17 @@ namespace RaidReplay
         sealed class Request { public float From; public Action<List<Chunk>> Done; }
         readonly string folder;
         readonly float keep;
-        readonly BlockingCollection<object> queue=new BlockingCollection<object>(180);
+        const int Backlog=180;
+        // Unbounded so Hold and Take never block the game thread. Add limits the frames.
+        readonly BlockingCollection<object> queue=new BlockingCollection<object>();
         readonly Thread worker;
         volatile Exception error;
         bool closed;
         public int Frames {get;private set;}
         public float LastTime {get;private set;}
+        // End of the last chunk on disk, which is all that survives a failed write.
+        public float SavedTime {get;private set;}
+        public Exception Error=>error;
         public TapeWriter(string dir)
         {
             folder=dir;
@@ -499,22 +518,26 @@ namespace RaidReplay
         public bool Add(Frame frame)
         {
             if(error!=null) throw new IOException(Language.Pick("Запись остановлена.", "Recording stopped."),error);
-            if(closed || (Frames>0 && frame.Time<=LastTime) || !queue.TryAdd(frame)) return false;
+            if(closed || (Frames>0 && frame.Time<=LastTime) || queue.Count>=Backlog) return false;
+            queue.Add(frame);
             Frames++; LastTime=frame.Time; return true;
         }
         // Buffered chunks from this time on are kept however old they are. Queued, so that
         // releasing a hold cannot overtake the Take before it.
         public void Hold(float from)
         {
-            if(!closed && error==null) queue.Add(from);
+            if(!closed) queue.Add(from);
         }
         // done runs on the writer thread with the chunks that reach back to from.
-        public void Take(float from,Action<List<Chunk>> done)
+        public bool Take(float from,Action<List<Chunk>> done)
         {
-            if(!closed && error==null) queue.Add(new Request{From=from,Done=done});
+            if(closed) return false;
+            queue.Add(new Request{From=from,Done=done});
+            return true;
         }
         void Run()
         {
+            long good=0;
             try
             {
                 using var tape=folder==null ? null : new BinaryWriter(new FileStream(Path.Combine(folder,"frames.rr"),FileMode.CreateNew,FileAccess.Write,FileShare.None,65536));
@@ -531,20 +554,26 @@ namespace RaidReplay
                     var raw=Blocks.Pack(pending);
                     var chunk=new Chunk{Start=pending[0].time,End=pending[pending.Count-1].time,Frames=pending.Count,Raw=raw.Length,Data=Blocks.Compress(raw)};
                     pending.Clear(); bytes=0;
-                    if(tape!=null) { Blocks.Write(tape,chunk); return; }
+                    if(tape!=null)
+                    {
+                        Blocks.Write(tape,chunk); tape.Flush();
+                        good=tape.BaseStream.Position; SavedTime=chunk.End;
+                        return;
+                    }
                     buffer.Add(chunk);
                     float oldest=Math.Min(chunk.End-keep,hold);
                     while(buffer.Count>1 && buffer[1].Start<=oldest) buffer.RemoveAt(0);
                 }
-                foreach(var item in queue.GetConsumingEnumerable())
+                void Handle(object item)
                 {
                     if(item is Request request)
                     {
                         Flush();
                         request.Done(buffer.FindAll(c=>c.End>=request.From));
-                        continue;
+                        return;
                     }
-                    if(item is float from) { hold=from; continue; }
+                    if(item is float from) { hold=from; return; }
+                    if(error!=null) return;
                     var frame=(Frame)item;
                     if(tape!=null && frame.Time>=check)
                     {
@@ -563,15 +592,28 @@ namespace RaidReplay
                     }
                     pending.Add((frame.Time,poses));
                 }
-                Flush();
+                // A failure must not stop later clip requests from being served out of the buffer.
+                foreach(var item in queue.GetConsumingEnumerable())
+                {
+                    try { Handle(item); }
+                    catch(Exception e) { error??=e; pending.Clear(); bytes=0; }
+                }
+                if(error==null) Flush();
             }
-            catch(Exception e){error=e;}
+            catch(Exception e){error??=e;}
+            if(error==null || folder==null || good==0) return;
+            // Drop a half written chunk so the rest still opens.
+            try
+            {
+                using var file=new FileStream(Path.Combine(folder,"frames.rr"),FileMode.Open,FileAccess.Write);
+                if(file.Length>good) file.SetLength(good);
+            }
+            catch(IOException) {}
         }
         public void Dispose()
         {
             if(closed) return;
             closed=true; queue.CompleteAdding(); worker.Join(); queue.Dispose();
-            if(error!=null) throw new IOException(Language.Pick("Ошибка записи рейда", "Raid recording failed"),error);
         }
     }
 
@@ -610,15 +652,21 @@ namespace RaidReplay
         readonly List<Entry> index=new List<Entry>();
         bool packed;
         readonly BinaryReader reader;
-        int cached=-1, nextId=-1;
-        Frame[] block, next;
-        int previousId=-1;
-        Frame[] previous;
+        // Long enough for the 15 s of hand history, so scrubbing does not decode it per actor.
+        const int CacheSize=20;
+        readonly Dictionary<int,Frame[]> cache=new Dictionary<int,Frame[]>();
+        readonly List<int> recent=new List<int>();
+        readonly string path;
+        Task<Frame[]> ahead;
+        int aheadId=-1;
+        int cached=-1;
+        Frame[] block;
         int sampleIndex;
         readonly bool compact;
         public TapeReader(string dir)
         {
-            reader=new BinaryReader(File.OpenRead(Path.Combine(dir,"frames.rr")));
+            path=Path.Combine(dir,"frames.rr");
+            reader=new BinaryReader(File.OpenRead(path));
             try
             {
                 var stream=reader.BaseStream;
@@ -647,12 +695,53 @@ namespace RaidReplay
             try { Blocks.Decompress(reader.ReadBytes(c.Size),c.Raw,false); return true; }
             catch(InvalidDataException) { return false; }
         }
-        Frame[] Read(int i)=>DecodeChunk(i,false);
+        Frame[] Get(int i)
+        {
+            if(cache.TryGetValue(i,out var frames))
+            {
+                if(recent[recent.Count-1]!=i) { recent.Remove(i); recent.Add(i); }
+                return frames;
+            }
+            if(aheadId==i)
+            {
+                // A failed read ahead is repeated below, where the error reaches the viewer.
+                try { frames=ahead.GetAwaiter().GetResult(); }
+                catch(Exception) {}
+                aheadId=-1; ahead=null;
+            }
+            frames??=DecodeChunk(i,false);
+            Store(i,frames);
+            return frames;
+        }
+        void Store(int i,Frame[] frames)
+        {
+            if(cache.ContainsKey(i)) return;
+            if(recent.Count>=CacheSize) { cache.Remove(recent[0]); recent.RemoveAt(0); }
+            cache.Add(i,frames);
+            recent.Add(i);
+        }
+        void ReadAhead(int i)
+        {
+            if(i>=index.Count || cache.ContainsKey(i) || aheadId==i || ahead is {IsCompleted:false}) return;
+            if(ahead is {IsCompletedSuccessfully:true}) Store(aheadId,ahead.Result);
+            var c=index[i];
+            aheadId=i;
+            ahead=Task.Run(()=>
+            {
+                using var file=new BinaryReader(File.OpenRead(path));
+                file.BaseStream.Position=c.Offset;
+                return Decode(c,file.ReadBytes(c.Size),false);
+            });
+        }
         Frame[] DecodeChunk(int i,bool deathsOnly)
         {
             var c=index[i];
             reader.BaseStream.Position=c.Offset;
-            var raw=Blocks.Decompress(reader.ReadBytes(c.Size),c.Raw,packed);
+            return Decode(c,reader.ReadBytes(c.Size),deathsOnly);
+        }
+        Frame[] Decode(Entry c,byte[] data,bool deathsOnly)
+        {
+            var raw=Blocks.Decompress(data,c.Raw,packed);
             if(packed) raw=Blocks.Unpack(raw,c.Frames);
             var frames=new Frame[c.Frames];
             using(var r=new BinaryReader(new MemoryStream(raw)))
@@ -684,23 +773,16 @@ namespace RaidReplay
             while(lo+1<hi) { int mid=(lo+hi)/2; if(index[mid].Start<=time) lo=mid; else hi=mid; }
             if(cached!=lo)
             {
-                var selected=nextId==lo ? next : previousId==lo ? previous : Read(lo);
-                previous=block;
-                previousId=cached;
-                block=selected;
+                block=Get(lo);
                 cached=lo;
-                next=null; nextId=-1;
             }
+            ReadAhead(lo+1);
             int j=0;
             while(j+1<block.Length && block[j+1].Time<=time) j++;
             sampleIndex=j;
             a=block[j]; b=a;
             if(j+1<block.Length) b=block[j+1];
-            else if(lo+1<index.Count)
-            {
-                if(next==null){next=Read(lo+1);nextId=lo+1;}
-                b=next[0];
-            }
+            else if(lo+1<index.Count) b=Get(lo+1)[0];
             alpha=b.Time>a.Time ? Math.Min(1,Math.Max(0,(time-a.Time)/(b.Time-a.Time))) : 0;
         }
         // Iterate in reverse from the frame selected by Seek. For a cut, stop
@@ -714,12 +796,7 @@ namespace RaidReplay
             float start=cut ? block[sampleIndex].Time-(hands ? 15f:.35f) : since;
             for(int i=cached;i>=0;i--)
             {
-                if(i==cached-1 && i!=previousId)
-                {
-                    previous=Read(i);
-                    previousId=i;
-                }
-                var frames=i==cached ? block : i==previousId ? previous : Read(i);
+                var frames=i==cached ? block : Get(i);
                 for(int j=i==cached ? sampleIndex : frames.Length-1;j>=0;j--)
                 {
                     var frame=frames[j];
@@ -736,6 +813,11 @@ namespace RaidReplay
             }
         }
 
-        public void Dispose()=>reader.Dispose();
+        public void Dispose()
+        {
+            try { ahead?.Wait(); }
+            catch(AggregateException) {}
+            reader.Dispose();
+        }
     }
 }

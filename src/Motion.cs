@@ -137,6 +137,14 @@ namespace RaidReplay
             Values=new float[hands ? AnimatorNames.HandFloats.Length : (int)Axis.Count];
             Integers=new int[hands ? AnimatorNames.HandIntegers.Length : AnimatorNames.Integers.Length];
         }
+        internal void CopyTo(AnimatorInput to)
+        {
+            Values.CopyTo(to.Values,0);
+            Integers.CopyTo(to.Integers,0);
+            to.Flags=Flags;
+            to.Rate=Rate;
+            to.Layers=Layers;
+        }
         internal LayerSample Sample(int i,AnimatorInput next,float fraction)
         {
             var a=Layers[i];
@@ -180,7 +188,7 @@ namespace RaidReplay
         internal static AnimationStep Between(float previous,float now,bool discontinuity)
         {
             float dt=now-previous;
-            if (discontinuity || !float.IsFinite(dt) || dt<0 || dt>.25f) return new(true,0,0);
+            if (discontinuity || !float.IsFinite(dt) || dt<0 || dt>.9f) return new(true,0,0);
             if (dt==0) return new(false,0,0);
             int count=Math.Clamp((int)MathF.Ceiling(dt*60),1,15);
             return new(false,count,dt/count);

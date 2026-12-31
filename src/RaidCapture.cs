@@ -265,6 +265,7 @@ namespace RaidReplay
                 ownId = null;
                 foreach(var rig in actors.Values)rig.Commands.Clear();
                 actors.Clear();
+                pointers.Clear();
                 shared.Clear();
                 client.Clear();
                 deaths.Clear();
@@ -275,10 +276,16 @@ namespace RaidReplay
             }
         }
 
+        // ProfileId allocates a string on every read, so samples find known players by pointer.
+        readonly Dictionary<IntPtr,Rig> pointers = new();
+        Vector3 viewpoint;
+
         private Rig Identify(Player player)
         {
+            IntPtr pointer = player.Pointer;
+            if (pointers.TryGetValue(pointer, out Rig seen)) return seen;
             string id = player.ProfileId;
-            if (actors.TryGetValue(id, out Rig known)) return known;
+            if (actors.TryGetValue(id, out Rig known)) return pointers[pointer] = known;
             var rig = new Rig { Index = info.Actors.Count };
             var profile = player.Profile;
             info.Actors.Add(new Actor
@@ -288,6 +295,7 @@ namespace RaidReplay
                 Side = Side(profile)
             });
             actors.Add(id, rig);
+            pointers[pointer] = rig;
             return rig;
         }
 
@@ -296,6 +304,7 @@ namespace RaidReplay
             var frame = new Frame { Time = now };
             var players = world.AllAlivePlayersList;
             var local = world.MainPlayer;
+            viewpoint = local ? local.Position : Vector3.zero;
             int playerCount = players?.Count ?? 0;
             frame.Poses.Capacity = playerCount + deaths.Count + 1;
             bool foundMe = false;
@@ -352,11 +361,12 @@ namespace RaidReplay
         {
             try
             {
-                if (!player || player.Profile?.Id == null || !player.PlayerBones) return;
+                if (!player || !player.PlayerBones) return;
+                if (!pointers.ContainsKey(player.Pointer) && player.Profile?.Id == null) return;
                 var rig = Identify(player);
                 if (rig.Dead || player.HealthController?.IsAlive == false) return;
                 if(modelBudget && RefreshModel(player, rig, frame.Time)) modelBudget=false;
-                frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor, frame.Time));
+                frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor, frame.Time, viewpoint));
             }
             catch (Exception ex) { Report("поза игрока", ex); }
         }
@@ -365,10 +375,12 @@ namespace RaidReplay
         {
             var hands = player.HandsController;
             var held = hands ? hands.Item : null;
-            bool refresh = rig.Player != player || !GameThread.Same(held, rig.Held) || hands != rig.Hands;
-            try { refresh = rig.EquipmentChanged(player, time, refresh) || refresh; }
+            bool swapped = rig.Player != player || !GameThread.Same(held, rig.Held) || hands != rig.Hands;
+            try { rig.Changed |= rig.EquipmentChanged(player, time, swapped); }
             catch (Exception ex) { Report("смена экипировки", ex); }
-            if (!refresh) return false;
+            // A reload changes the magazine twice. Capture once, when it is over.
+            if (!swapped && (!rig.Changed || rig.Busy)) return false;
+            rig.Changed = false;
             if (rig.Player != player)
             {
                 rig.Bind(player);
@@ -384,7 +396,7 @@ namespace RaidReplay
                 catch(Exception e) { Report("тип контроллера персонажа",e); }
                 info.Actors[rig.Index].Rig=CharacterControllers.Select(controller,bot);
             }
-            if(hands!=rig.Hands || !GameThread.Same(held,rig.Held))rig.Commands.Clear();
+            if(hands!=rig.Hands || !GameThread.Same(held,rig.Held)){rig.Commands.Clear();rig.ForgetHands();}
             rig.Held = held;
             rig.Hands = hands;
             try { visual(rig.Index, player); }

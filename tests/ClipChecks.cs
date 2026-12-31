@@ -32,9 +32,29 @@ namespace RaidReplay
             lib.Delete(raid);
         }
 
+        static void WriterFailure(Library lib)
+        {
+            var raid=new RaidInfo();
+            string dir=lib.Folder(raid);
+            var writer=new TapeWriter(dir);
+            for(int i=0;i<90;i++) Enqueue(writer,Generate(i,30,2));
+            var broken=Generate(90,30,2);
+            broken.Poses[0].Actor=5000;
+            Enqueue(writer,broken);
+            writer.Dispose();
+            Check(writer.Error!=null && writer.SavedTime>0,"Failure reported, not thrown");
+            using(var reader=new TapeReader(dir))
+            {
+                reader.Seek(writer.SavedTime,out var end,out _,out _);
+                Check(end.Time==writer.SavedTime,"Saved part still opens");
+            }
+            lib.Delete(raid);
+        }
+
         static void Clips(Library lib)
         {
             OldFormat(lib);
+            WriterFailure(lib);
             const int hz=30, seconds=40;
             var raid=new RaidInfo{Actors={new Actor{Name="a"},new Actor{Name="b"}},Hz=hz};
             foreach(float at in new[]{5f,30f})

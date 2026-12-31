@@ -40,6 +40,8 @@ Turn on **Clips only** in the archive settings to keep the raid in memory and sa
 
 In raid a small panel shows the keys, how much is buffered and the REC timer. `Clip widget` and `Widget corner` hide or move it.
 
+The **Clips** tab in the archive lists them, and clicking **Location** filters by map.
+
 Dying saves the last 60 seconds by itself (`Clip on death`). A clip can start up to a second early, and bodies of players killed before it starts are not shown.
 
 ## Recordings and storage

@@ -15,7 +15,8 @@ namespace RaidReplay
         internal readonly ConfigEntry<bool> ClipsOnly, ClipDeath, ClipWidget;
         internal readonly ConfigEntry<ClipCorner> WidgetCorner;
         internal readonly ConfigEntry<int> ShortClip, LongClip, Brightness;
-        internal readonly ConfigEntry<bool> Trajectories;
+        internal readonly ConfigEntry<bool> Trajectories, Muted, Tactical;
+        internal readonly ConfigEntry<int> Speed, Vision;
         internal readonly ConfigEntry<KeyCode> ShortKey, LongKey, RecordKey;
         internal int RecordingHz => Record.Value ? Hz.Value : 0;
         internal float TrailSeconds(bool tactical) => (tactical ? TacticalPaths : NormalPaths).Value ? 2.8f : .07f;
@@ -42,6 +43,10 @@ namespace RaidReplay
             ShortKey=Clips("Short clip key",KeyCode.F8,"Save the last seconds (short).");
             LongKey=Clips("Long clip key",KeyCode.F9,"Save the last seconds (long).");
             RecordKey=Clips("Record key",KeyCode.F10,"Start and stop recording a clip.");
+            Speed=file.Bind("Replay","Speed step",3,new ConfigDescription("Last used playback speed.",new AcceptableValueRange<int>(0,7)));
+            Vision=file.Bind("Replay","Vision mode",0,new ConfigDescription("Last used vision: normal, night, thermal.",new AcceptableValueRange<int>(0,2)));
+            Muted=file.Bind("Replay","Muted",false,"Last used sound state.");
+            Tactical=file.Bind("Replay","Tactical view",false,"Last used view.");
             Trajectories=file.Bind("Replay","Grenade trajectories",true,"Draw grenade paths in the replay. G toggles.");
             Brightness=file.Bind("Replay","Brightness percent",140,new ConfigDescription("Tactical view light. [ and ] change it while watching.",new AcceptableValueRange<int>(100,250)));
         }
