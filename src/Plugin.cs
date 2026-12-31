@@ -19,7 +19,7 @@ namespace RaidReplay
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class Plugin : BepInEx.Unity.IL2CPP.BasePlugin
     {
-        internal const string Version = "1.1.0";
+        internal const string Version = "2.0.0";
         internal const string SptCoreId = "com.sptushonka.core";
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
@@ -35,6 +35,7 @@ namespace RaidReplay
         TapeWriter tape;
         ModelCapture visuals;
         EffectCapture effects;
+        FilmLighting lighting;
         DoorTape doors;
         Library recording;
         Harmony hooks;
@@ -108,6 +109,7 @@ namespace RaidReplay
             }
             if(clips) BeginClips(info);
             else tape=new TapeWriter(folder);
+            lighting=new FilmLighting();
             visuals=new ModelCapture(clips ? staging : folder,info);
             if(soundEnabled) effects=new EffectCapture(()=>capture.Elapsed);
             try{doors=DoorTape.Capture();}
@@ -116,16 +118,19 @@ namespace RaidReplay
             dropped=0;
             Log.Game.LogInfo("Начата запись • "+info.Map+" • "+info.Hz+" Гц");
         }
-        void Sample(Frame frame)
+        bool Sample(Frame frame)
         {
-            if(tape==null)return;
+            if(tape==null)return false;
+            lighting?.Sample(frame.Time);
             try { visuals.Fill(frame); }
             catch(Exception e) { if(!poseWarning){poseWarning=true;Log.LogWarning("Запись скелета", e);} }
             effects?.Tick(frame.Time);
             if(doors!=null)
                 try{doors.Sample(frame.Time);}
                 catch(Exception e){doors=null;Log.LogWarning("Двери", e);}
-            if(!tape.Add(frame)) dropped++;
+            if(tape.Add(frame))return true;
+            dropped++;
+            return false;
         }
         void End(RaidInfo info)
         {
@@ -138,6 +143,8 @@ namespace RaidReplay
             sound?.Cancel();
             var motion=doors;
             doors=null;
+            var light=lighting;
+            lighting=null;
             try {visuals?.Dispose();}
             catch(Exception e){Log.LogWarning("Завершение записи моделей", e);}
             finally {visuals=null; saved?.Dispose();}
@@ -145,6 +152,8 @@ namespace RaidReplay
             info.Duration=saved.LastTime;
             try{sound?.Finish(recording.Folder(info));}
             catch(Exception e){Log.LogWarning("Не удалось сохранить звуки", e);}
+            try{light?.Save(recording.Folder(info));}
+            catch(Exception e){Log.LogWarning("Не удалось сохранить свет",e);}
             try{motion?.Save(recording.Folder(info));}
             catch(Exception e){Log.LogWarning("Не удалось сохранить двери", e);}
             try
@@ -158,7 +167,7 @@ namespace RaidReplay
                 if(info.Hits!=null)
                 {
                     info.Hits.Save(recording.Folder(info));
-                    Log.LogInfo($"Попадания • всего {info.Hits.Events.Count} • по игроку {info.Hits.Incoming}");
+                    Log.LogInfo($"Попадания • всего {info.Hits.Events.Count} • по игроку {info.Hits.Incoming} • по другим через Fika {info.Hits.FikaCount}");
                 }
             }
             catch(Exception e){Log.LogWarning("Не удалось сохранить попадания", e);}

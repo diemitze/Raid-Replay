@@ -1,9 +1,5 @@
-param([string]$Game = $env:SPT_GAME)
+param([string]$Game=$env:SPT_GAME)
 $ErrorActionPreference='Stop'
-if ([string]::IsNullOrWhiteSpace($Game)) {
-    throw 'Pass -Game with the SPT folder containing EscapeFromTarkov.exe or set SPT_GAME.'
-}
-$Game = (Resolve-Path -LiteralPath $Game).Path
 $built=Join-Path $PSScriptRoot 'dist\RaidReplay.dll'
 $installed=Join-Path $Game 'BepInEx\plugins\RaidReplay\RaidReplay.dll'
 $log=Join-Path $Game 'BepInEx\LogOutput.log'

@@ -43,17 +43,20 @@ namespace RaidReplay
                     seconds += item.Duration;
                     if (item.Result == "ВЫЖИЛ") survived++;
                 }
-                portrait.Show(raid, library.Folder(raid));
+                if (!portrait.Loaded) portrait.Show(raid, library.Folder(raid));
                 return;
             }
             failed = false;
             try
             {
-                character.Show(menu.ArchiveCanvas, raid, library.Folder(raid));
-                // The native canvas paints before the first IMGUI repaint, including on resume.
-                var bounds = ArchiveBounds();
-                origin = Pixels(bounds).position;
-                PlaceCharacter(CharacterRect(bounds));
+                if (!character.Ready) character.Show(menu.ArchiveCanvas, raid, library.Folder(raid));
+                // UpdateSlide positions both canvases together during navigation.
+                if (!tabs.Active)
+                {
+                    var bounds = ArchiveBounds();
+                    origin = Pixels(bounds).position;
+                    PlaceCharacter(CharacterRect(bounds));
+                }
             }
             catch (Exception ex)
             {
@@ -71,7 +74,11 @@ namespace RaidReplay
             menu.SetBackground(false);
         }
 
-        public void Resume() => PrepareCharacter(settingsOpen ? null : selected);
+        public void Resume()
+        {
+            screenFade.Reveal();
+            PrepareCharacter(settingsOpen ? null : selected);
+        }
 
         Rect PlaceCharacter(Rect r)
         {
@@ -89,7 +96,7 @@ namespace RaidReplay
             float h = Mathf.Min(r.height - 115, r.width * 1.33f);
             float cx = r.center.x + 12;
             var photo = new Rect(cx - h/3, r.yMax-115-h, h*2/3, h);
-            if (portrait.Image) MovingPicture(photo, portrait.Image, ScaleMode.StretchToFill);
+            if (portrait.Image) Picture(photo, portrait.Image, Color.white);
             else
             {
                 Icon(Glyph.Person, cx-55, r.center.y-60, 110, Muted);
@@ -138,8 +145,9 @@ namespace RaidReplay
                       16, Muted, false, TextAnchor.MiddleCenter);
                 return;
             }
+            if (!interactive) return;
             var body = PlaceCharacter(r);
-            if (interactive && Hot(body)) character.InputEvent(Event.current, origin);
+            if (Hot(body)) character.InputEvent(Event.current, origin);
         }
     }
 }

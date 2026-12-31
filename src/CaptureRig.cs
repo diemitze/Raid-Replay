@@ -20,6 +20,11 @@ namespace RaidReplay
             private float nextCheck;
             private bool actionWarning;
             private bool motionWarning;
+            public readonly ItemCommands Commands=new();
+            readonly AnimatorReader bodyReader=new(false), handsReader=new(true);
+            Vector3 lastPosition;
+            float lastTime=-1;
+            bool inputWarning;
 
             public bool EquipmentChanged(Player player, float now, bool refresh)
             {
@@ -57,7 +62,12 @@ namespace RaidReplay
 
             public void Bind(Player player)
             {
+                Commands.Clear();
                 Player = player;
+                bodyReader.Reset();
+                handsReader.Reset();
+                lastTime=-1;
+                leftCalf=rightCalf=leftFoot=rightFoot=null;
                 var b = player.PlayerBones;
                 // The exact calf and foot are not exposed by PlayerBones. Cache
                 // the matching leg transforms once, outside the sampling loop.
@@ -95,7 +105,9 @@ namespace RaidReplay
             private static Vector3 Point(Transform[] pair, int hand, Vector3 fallback) =>
                 pair != null && pair.Length > hand ? Point(pair[hand], fallback) : fallback;
 
-            public Pose Read(Player player, bool local)
+            // A capture with no clock is an exact hit/death snapshot. It must
+            // never disturb the controller history of the regular samples.
+            public Pose Read(Player player, bool local, float time=-1)
             {
                 var b = player.PlayerBones;
                 Vector3 origin = player.Position;
@@ -111,6 +123,9 @@ namespace RaidReplay
                 j[1] = Point(b.Neck, Vector3.Lerp(j[2], j[0], .55f));
                 j[16] = Point(b.WeaponRoot, j[2] + look * .22f);
                 j[17] = Point(b.Fireport, j[16] + look * .5f);
+                bool controls = time>=0 && !Dead;
+                if(!controls)
+                {
                 j[4] = Point(b.Upperarms, 0, j[1] - right * .19f);
                 j[6] = Point(b.LeftPalm, j[16] + look * .22f);
                 j[5] = Point(b.Forearms, 0, (j[4] + j[6]) * .5f - Vector3.up * .15f);
@@ -123,6 +138,7 @@ namespace RaidReplay
                 j[15] = Point(rightFoot, origin + right * .11f + Vector3.up * .08f);
                 j[11] = Point(leftCalf, Point(b.LeftThigh2, (j[10] + j[12]) * .5f));
                 j[14] = Point(rightCalf, Point(b.RightThigh2, (j[13] + j[15]) * .5f));
+                }
 
                 var pose = new Pose
                 {
@@ -131,7 +147,7 @@ namespace RaidReplay
                     Look = look.sqrMagnitude > .0001f ? Quaternion.LookRotation(look) : rotation
                 };
                 // These come from movement state even when EFT stops evaluating the mesh.
-                if (!local && !Dead && !motionWarning)
+                if (!Dead && !motionWarning)
                 {
                     try
                     {
@@ -169,7 +185,75 @@ namespace RaidReplay
                         pose.Fov = camera.fieldOfView;
                     }
                 }
+                if (controls)
+                {
+                    try { pose.Motion=ReadControls(player,pose,time); }
+                    catch(System.Exception e)
+                    {
+                        if(!inputWarning)Plugin.Log.LogWarning("Запись исходной позы вместо параметров движения",e);
+                        inputWarning=true;
+                        return Read(player,local);
+                    }
+                    lastPosition=origin;
+                    lastTime=time;
+                }
                 return pose;
+            }
+
+            MotionFrame ReadControls(Player player,Pose p,float time)
+            {
+                var context=player.MovementContext;
+                var f=new MotionFrame { Commands=true, Bot=player.IsAI, Imitation=p.Imitation };
+                f.Set(Switch.Prone,p.Prone);
+                f.Set(Switch.Sprint,p.Sprint);
+                f[Axis.Level]=p.Stance>=0 ? p.Stance:1;
+                LegacyMotion.Look(f,p.Rotation,p.Look);
+                if(context!=null)
+                {
+                    f[Axis.Tilt]=context.SmoothedTilt;
+                    f[Axis.BlindFireFloat]=context.BlindFire;
+                    f.Set(Switch.LeftStance,context.LeftStanceEnabled);
+                    f.Set(Switch.IsGrounded,context.IsGrounded);
+                    var state=context.CurrentState?.Name ?? EPlayerState.None;
+                    f.Set(Switch.IsJumping,state==EPlayerState.Jump);
+                    f.Set(Switch.FallingDown,state==EPlayerState.FallDown);
+                    f.Set(Switch.Landing,state==EPlayerState.JumpLanding);
+                    f.Set(Switch.IsVaulting,state is EPlayerState.ClimbOver or EPlayerState.ClimbUp);
+                }
+                if(player.HandsController?.TryCast<Player.FirearmController>() is { } gun)
+                    f.Set(Switch.isAiming,gun.IsAiming);
+                // While the render skeleton is culled the movement context
+                // and trajectory remain current even if the layer clocks stop.
+                bool live=(!p.Imitation || Plugin.Distant.Value) && bodyReader.Read(player.BodyAnimatorCommon,f.Body,weightsOnly:true);
+                if(!live || p.Imitation)
+                {
+                    float dt=time-lastTime;
+                    var velocity=lastTime>=0 && dt is >.0001f and <=.25f ?
+                        (p.Position-lastPosition)/dt : context?.Velocity ?? Vector3.zero;
+                    var local=Quaternion.Inverse(p.Rotation)*velocity;
+                    f.Set(Switch.Prone,p.Prone);
+                    f.Set(Switch.Sprint,p.Sprint);
+                    LegacyMotion.Movement(f,new System.Numerics.Vector3(local.x,local.y,local.z));
+                    LegacyMotion.Look(f,p.Rotation,p.Look);
+                    if(p.Stance>=0) f[Axis.Level]=p.Stance;
+                    f.Body.Layers=System.Array.Empty<LayerSample>();
+                }
+                if(Hands && Held!=null)
+                {
+                    var arms=player.ArmsAnimatorCommon;
+                    var input=new AnimatorInput(true);
+                    bool listen=Commands.Bind(arms);
+                    if(handsReader.Read(arms,input,weightsOnly:listen))
+                    {
+                        f.Hands=input;
+                        f.Commands=listen;
+                        if(listen)Commands.Sample(f);
+                    }
+                }
+                else Commands.Clear();
+                for(int i=0;i<f.Body.Values.Length;i++)
+                    if(!float.IsFinite(f.Body.Values[i]))f.Body.Values[i]=0;
+                return f;
             }
         }
     }

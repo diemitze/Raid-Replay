@@ -145,6 +145,18 @@ namespace RaidReplay
             Check(replay.Flights.Count==2 && !replay.Flights[1].Detonated,"Исчезновение без взрыва");
             Check(replay.Flights[1].EffectLife==90f && replay.Flights[1].Kind==Burst.Smoke,"Длительность дыма");
             var f=replay.Flights[0];
+            var nearby=new Pose{Alive=true,ModelId=100,Eye=At(.5f).Position};
+            var other=new Pose{Alive=true,ModelId=101,Eye=At(1).Position};
+            var frame=new Frame{Poses={other,nearby}};
+            var props=new System.Collections.Generic.Dictionary<int,string>{{100,key},{101,key}};
+            Check(f.ReleasedModel(frame,props)==100,"Два бойца с одинаковыми гранатами");
+            nearby.Alive=false;
+            Check(f.ReleasedModel(frame,props)==101,"Бросок живого бойца");
+            other.Eye=At(5).Position;
+            Check(f.ReleasedModel(frame,props)==-1,"Дальняя граната остаётся в руке");
+            nearby.Alive=true;
+            props[100]="assets/content/weapons/other.bundle";
+            Check(f.ReleasedModel(frame,props)==-1,"Другой тип гранаты остаётся в руке");
             Check(f.Points.Count==3 && f.Detonated && f.End==1.5f && f.Bundle==key && f.Effect=="test","Одно срабатывание");
             Check(!f.At(.49f,out _,out _,out _) && !f.At(1.5f,out _,out _,out _) &&
                 !f.At(3,out _,out _,out _),"Видимость до броска и после взрыва");
@@ -184,6 +196,17 @@ namespace RaidReplay
                 raid.Shots.Add(new Shot { Actor = 0, Time = time, Points = new[] {
                     Point(15,1,time), Point(16,2,time), Point(17,3,time) } });
 
+            raid.Shots[0].Surface=ImpactKind.Miss;
+            raid.Shots[1].Surface=ImpactKind.Metal;
+            raid.Shots[1].MaterialId=17;
+            raid.Shots[1].ImpactTime=2.2f;
+            raid.Shots[1].Impact=Point(17,3,.25f);
+            raid.Shots[1].Normal=Point(0,0,-1);
+            raid.Shots[2].Secondary=true;
+            raid.Shots[2].Surface=ImpactKind.Wood;
+            raid.Shots[2].ImpactTime=1.92f;
+            raid.Shots[2].Impact=Point(17,3,1.9f);
+            raid.Shots[2].Normal=Point(0,1,0);
             string dir = lib.Folder(raid);
             int last = (int)(raid.Duration * hz);
             using (var writer = new TapeWriter(dir))
@@ -231,6 +254,15 @@ namespace RaidReplay
             var shots = lib.Shots(info);
             Check(shots.Count == 3 && shots[0].Time == .25f && shots[1].Time == 1.9f && shots[2].Time == 2.7f, "Порядок выстрелов");
             Check(shots[1].Actor == 0 && shots[1].Points.Length == 3 && shots[1].Points[2].z == 1.9f, "Траектория");
+            Check(shots[0].Surface==ImpactKind.Metal && shots[0].MaterialId==17 && shots[0].Normal.z==-1 && shots[0].Impact.z==.25f &&
+                  shots[1].Secondary && shots[1].Surface==ImpactKind.Wood,"Материал и направление удара");
+            var impacts=BallisticEvents.Impacts(shots);
+            Check(impacts.Count==2 && impacts[0]==shots[1] && impacts[1]==shots[0],"Порядок ударов и промах");
+            Check(BallisticEvents.Impacts(new(){shots[0],shots[0],shots[1]}).Count==2,"Повторный контакт");
+            Check(BallisticEvents.After(impacts,2,true)==1 && BallisticEvents.After(impacts,2.2f,true)==2 &&
+                  BallisticEvents.After(impacts,1,true)==0,"Перемотка через попадание");
+            float lastFlash=-1;
+            Check(!ShotFilter.Accept(shots[1],shots[1].Points[0],ref lastFlash),"Осколок дал вспышку");
 
             using (var reader = new TapeReader(dir))
             {
@@ -263,7 +295,17 @@ namespace RaidReplay
             string file = Path.Combine(dir,"frames.rr");
             using (var stream = File.OpenWrite(file)) stream.SetLength(stream.Length - 1);
             Invalid(() => { using (new TapeReader(dir)) {} }, "Оборванный блок принят");
-            using (var stream = File.OpenWrite(Path.Combine(dir,"shots.rr"))) stream.SetLength(10);
+            string path=Path.Combine(dir,"shots.rr");
+            using (var stream=File.OpenWrite(path))stream.SetLength(stream.Length-1);
+            Invalid(()=>lib.Shots(raid),"Неполная запись попадания");
+            using (var stream=File.OpenWrite(path))stream.SetLength(8+3*(10+3*12)+8+3+2*28);
+            var v240=lib.Shots(raid);
+            Check(v240[0].MaterialId<0 && v240[0].Surface==ImpactKind.Metal,"2.4.0 grouped material");
+            using (var stream=File.OpenWrite(path))stream.SetLength(8+3*(10+3*12));
+            var legacy=lib.Shots(raid);
+            Check(legacy.Count==3 && BallisticEvents.Impacts(legacy).Count==3 &&
+                  legacy[0].Surface==ImpactKind.Legacy && legacy[0].ImpactTime>legacy[0].Time,"Старый формат выстрелов");
+            using (var stream = File.OpenWrite(path)) stream.SetLength(10);
             Invalid(() => lib.Shots(raid), "Оборванный выстрел принят");
             using (var stream = File.OpenWrite(Path.Combine(dir,"effects.rr"))) stream.SetLength(10);
             Invalid(() => SoundTape.Load(dir), "Оборванный звук принят");
@@ -505,22 +547,24 @@ namespace RaidReplay
                     int source = HitTape.ShooterIndex(info,hit);
                     reader.Seek(hit.Time,out var a,out var b,out var blend);
                     var frame = blend < .5f ? a : b;
-                    var shooter = frame.Poses.Find(p=>p.Actor==source && p.Alive && p.ModelId>=0 && p.BonePositions?.Length>=29);
+                    var shooter = hit.ShooterPose ?? frame.Poses.Find(p=>p.Actor==source && p.Alive && p.ModelId>=0 && p.BonePositions?.Length>=29);
                     if (shooter == null || hit.Pose == null || source == hit.Victim || Math.Abs(frame.Time-hit.Time)>.25f) continue;
                     pairs++;
                     var p = hit.Pose.Position;
                     var q = shooter.Position;
                     float range = MathF.Sqrt((q.x-p.x)*(q.x-p.x)+(q.y-p.y)*(q.y-p.y)+(q.z-p.z)*(q.z-p.z));
-                    Console.WriteLine($"Hit {hit.Time:F2} • pair {range:F1} m, model {hit.Pose.ModelId}, attacker model {shooter.ModelId}");
+                    var view=HitFraming.Choose(hit.Pose,shooter,hit.Point,0,0,1800,984,null);
+                    bool framed=VisiblePair(view,hit.Pose,shooter,hit.Point,1800,984);
+                    Console.WriteLine($"Hit {hit.Time:F2} • pair {range:F1} m, model {hit.Pose.ModelId}, attacker model {shooter.ModelId}, both visible={framed}, camera={view.Distance:F2} m");
                 }
                 Console.WriteLine($"Verified pairs {pairs}/{hits.Events.Count}");
             }
             var read = typeof(TapeReader).GetMethod("Read",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
             var index = (System.Collections.ICollection)typeof(TapeReader).GetField("index",System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(reader);
-            var motion=new MotionIndex(info.LocalActor);
-            var bodies=TapeReader.ReadDeaths(dir,CancellationToken.None,motion);
-            int selected=0;
-            var clips=new HashSet<int>();
+            var bodies=TapeReader.ReadDeaths(dir,CancellationToken.None);
+            int native=0, inferred=0, actions=0;
+            var previousPoses=new Pose[info.Actors.Count];
+            var timestamps=new float[info.Actors.Count];
             var dead=new HashSet<int>();
 
             var sizes=new Dictionary<int,int>();
@@ -537,13 +581,24 @@ namespace RaidReplay
                     {
                         Check(pose.Actor>=0 && pose.Actor<info.Actors.Count,"Actor index");
                         Check(seen.Add(pose.Actor),"Duplicate actor in frame");
-                        if(motion.Find(frame.Time,pose,out var step))
+                        int id=pose.Actor;
+                        if(pose.Motion!=null)
                         {
-                            Check(pose.Actor!=info.LocalActor && pose.Alive && !pose.Prone &&
-                                step.Clip>=0 && step.Clip<Locomotion.Count && step.Phase is >=0 and <1,"Invalid clip selection");
-                            clips.Add(step.Clip);
-                            selected++;
+                            Check(pose.Alive && pose.BonePositions.Length==0 && pose.Joints.Length==18,"Bad compact pose");
+                            Check(!Array.Exists(pose.Motion.Body.Values,v=>!float.IsFinite(v)),"Bad controller channels");
+                            if(pose.Motion.Hands!=null)actions++;
+                            native++;
                         }
+                        if(previousPoses[id] is {Alive:true, Motion:null} prior)
+                        {
+                            var inputs=LegacyMotion.From(prior,pose,frame.Time-timestamps[id],id!=info.LocalActor);
+                            Check(!Array.Exists(inputs.Body.Values,v=>!float.IsFinite(v)) &&
+                                inputs[Axis.Level] is >=0 and <=1 && Math.Abs(inputs[Axis.Direct_X])<=1 &&
+                                Math.Abs(inputs[Axis.Direct_Y])<=1,"Legacy input conversion");
+                            inferred++;
+                        }
+                        previousPoses[id]=pose;
+                        timestamps[id]=frame.Time;
                         if(pose.ModelId<0)missing++;
                         else Check(models.Contains(pose.ModelId),"Broken link to models.rr");
                         if(pose.Alive && (actor<0 || pose.Actor==actor))
@@ -574,8 +629,7 @@ namespace RaidReplay
                 reader.Seek(Math.Max(0,kill.Time-2),out var before,out _,out _);
                 Check(before.Time<=kill.Time,"Kill lead-in");
             }
-            Check(selected==motion.Samples,"Missing clip selections");
-            Console.WriteLine($"Hybrid: actors={motion.Actors}, selected={selected}, different clips={clips.Count} (offline index)");
+            Console.WriteLine($"EFT controls • direct={native} items={actions} inferred={inferred}");
             Console.WriteLine($"Models {models.Count}, poses without model {missing}, doors {doors}, gaps >2 ticks {gaps}");
             var tracks = new Library(Directory.GetParent(dir).FullName,Console.WriteLine).Shots(info);
             int shots=tracks.Count;

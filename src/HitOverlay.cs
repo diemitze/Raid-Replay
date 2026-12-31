@@ -93,10 +93,9 @@ namespace RaidReplay
                 float max = area.yMax - (markers.Count-j-.5f)*gap;
                 float y = Mathf.Clamp(point.y, min, max);
                 min = y + gap;
-                float x = left ? Mathf.Clamp(point.x-248, area.x, area.center.x-width)
-                    : Mathf.Clamp(point.x+132, area.center.x, area.xMax-width);
+                float x = left ? area.x : area.xMax-width;
                 var edge = new Vector2(left ? x+width : x, y);
-                var elbow = edge + new Vector2(left ? 42 : -42, 0);
+                var elbow = edge + new Vector2(Mathf.Clamp(point.x-edge.x,-42,42),0);
                 Stroke(point, elbow, 1.25f, Muted);
                 Stroke(elbow, edge, 1.25f, Muted);
                 Circle(point, 7, tint);
@@ -107,7 +106,7 @@ namespace RaidReplay
             }
         }
 
-        static void Stroke(Vector2 start, Vector2 end, float width, Color tint)
+        internal static void Stroke(Vector2 start, Vector2 end, float width, Color tint)
         {
             var delta = end - start;
             if (delta.sqrMagnitude < 1) return;
@@ -120,7 +119,7 @@ namespace RaidReplay
             finally { GUI.matrix = saved; }
         }
 
-        static void Circle(Vector2 center, float size, Color tint, float border = 0)
+        internal static void Circle(Vector2 center, float size, Color tint, float border = 0)
         {
             GUI.DrawTexture(Pixels(new Rect(center.x-size/2, center.y-size/2, size, size)), Texture2D.whiteTexture,
                 ScaleMode.StretchToFill, true, 0, tint, border*Scale, size*Scale/2);

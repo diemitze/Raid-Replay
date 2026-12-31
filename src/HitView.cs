@@ -19,10 +19,13 @@ namespace RaidReplay
         Preview victim, attacker;
         Pose pose, other;
         HitFog fog;
-        Vector3 center;
-        float radius, yaw, pitch, zoom, refreshAt;
+        Vector3 center, pivot;
+        HitFraming.View initial;
+        readonly HitZoom zoom = new();
+        float yaw, pitch, refreshAt, uiScale;
         int width, height;
         bool dirty, rendered, changed;
+        double? sceneShownAt;
         RaidInfo raid;
         string directory;
         HitRecord selected;
@@ -72,7 +75,7 @@ namespace RaidReplay
             pose = selected.Pose ?? Recorded(selected.Victim);
             if (pose == null) throw new InvalidOperationException("Нет позы персонажа");
             int shooter = HitTape.ShooterIndex(raid, selected);
-            other = shooter == pose.Actor ? null : Recorded(shooter);
+            other = shooter == pose.Actor ? null : selected.ShooterPose ?? Recorded(shooter);
             fog = HitFog.Between(pose.Position, other?.Position);
             ConfigureCamera();
             if (loading == null && map.Busy && !map.Covers(center, fog.Range))
@@ -103,9 +106,7 @@ namespace RaidReplay
         {
             var bones = pose.BonePositions;
             bool Valid(int i) => (bones[i] - pose.Position).sqrMagnitude is > .000001f and < 16;
-            if (!Valid(6)) throw new InvalidOperationException("Нет положения головы");
-            var bounds = new Bounds(bones[6], Vector3.zero);
-            for (int i=0; i<Rig.Weapon; i++) if (Valid(i)) bounds.Encapsulate(bones[i]);
+            center = HitFraming.Center(pose);
             Vector3? Between(int a, int b) => Valid(a) && Valid(b) ? (bones[a]+bones[b])*.5f : null;
             Anchors[0] = bones[6];
             Anchors[1] = Between(3,4);
@@ -117,19 +118,40 @@ namespace RaidReplay
             Point = selected.Point is Vector3 point && (point-pose.Position).sqrMagnitude<16 ? point : null;
             Direction = selected.Direction is Vector3 d && d.sqrMagnitude is > .99f and < 1.01f ? d : null;
             if (Point.HasValue) Anchors[selected.Part] = Point;
-            center = bounds.center + Vector3.up*.055f;
-            radius = Mathf.Max(.48f, Mathf.Max(bounds.extents.y+.14f,
-                Mathf.Max(bounds.extents.x, bounds.extents.z)*.85f));
+        }
+
+        void FrameHit()
+        {
+            var forward = Direction ?? (pose.Rotation * Vector3.back);
+            float fallbackYaw = Mathf.Atan2(forward.x, forward.z)*Mathf.Rad2Deg + (Direction.HasValue ? 52 : 20);
+            float fallbackPitch = Mathf.Clamp(-Mathf.Asin(Mathf.Clamp(forward.y,-1,1))*Mathf.Rad2Deg, -20, 32);
+            uiScale = ReplayUI.Scale;
+            var sight=map.Sight;
+            HitFraming.View Choose(bool precise) => HitFraming.Choose(pose,attacker?.Ready == true ? other : null,Point,
+                fallbackYaw,fallbackPitch,Screen.width/uiScale,Screen.height/uiScale,map.Obstacles,
+                precise ? sight.Blocked : null);
+            try
+            {
+                sight.Begin(center);
+                initial=Choose(sight.Count>0);
+                Plugin.Log.Note($"Hit view | t={selected.Time:F2} pair={initial.Pair} angle={initial.Yaw:F0}/{initial.Pitch:F0} dist={initial.Distance:F2} fov={initial.Fov} surfaces={sight.Count} rays={sight.Rays}");
+            }
+            catch(Exception ex)
+            {
+                Plugin.Log.LogWarning("Проверка стен по габаритам",ex);
+                initial=Choose(false);
+            }
+            finally { sight.End(); }
+            pivot = new Vector3(initial.Pivot.X,initial.Pivot.Y,initial.Pivot.Z);
             Reset();
         }
 
         public void Reset()
         {
             if (pose == null) return;
-            var forward = Direction ?? (pose.Rotation * Vector3.back);
-            yaw = Mathf.Atan2(forward.x, forward.z)*Mathf.Rad2Deg + (Direction.HasValue ? 52 : 20);
-            pitch = Mathf.Clamp(-Mathf.Asin(Mathf.Clamp(forward.y,-1,1))*Mathf.Rad2Deg, -20, 32);
-            zoom = 1;
+            yaw = initial.Yaw;
+            pitch = initial.Pitch;
+            zoom.Reset();
             dirty = true;
         }
 
@@ -140,17 +162,13 @@ namespace RaidReplay
             dirty = true;
         }
 
-        public void Zoom(float delta)
-        {
-            zoom = Mathf.Clamp(zoom*Mathf.Exp(-delta*.095f), .38f, 5);
-            dirty = true;
-        }
+        public void Zoom(float delta) => zoom.Scroll(delta, initial.Distance);
 
         void ApplyScene()
         {
-            map.Focus(center, fog.Range);
             doors?.Apply(selected.Time);
             map.Cylinders.Apply(selected.Time);
+            map.Focus(center, fog.Range);
         }
 
         public void Update()
@@ -172,22 +190,26 @@ namespace RaidReplay
                 if (changed) Prepare();
                 if (Closing || loading != null || victim.IsLoading || attacker?.IsLoading == true) return;
                 if (victim.Failed) throw new InvalidOperationException("Модель недоступна");
-                if (!dirty && Time.unscaledTime < refreshAt && width == Screen.width && height == Screen.height) return;
+                if (!rendered || width != Screen.width || height != Screen.height || uiScale != ReplayUI.Scale) FrameHit();
+                if (zoom.Advance(Time.unscaledDeltaTime)) dirty = true;
+                if (!dirty && Time.unscaledTime < refreshAt) return;
                 if (!map.Intact) throw new InvalidOperationException("Локация выгружена");
                 victim.Place(pose, pose, 0, false);
                 if (attacker?.Ready == true) attacker.Place(other, other, 0, false);
                 var rotation = Quaternion.Euler(pitch, yaw, 0);
-                var focus = Vector3.Lerp(center, Point ?? center, 1-1/(zoom*zoom));
+                float scale = zoom.Scale;
+                var focus = Vector3.Lerp(pivot, Point ?? center, 1-1/(scale*scale));
                 var camera = world.Camera;
-                camera.fieldOfView = 42;
-                float distance = Mathf.Clamp(radius*3.1f/zoom, .45f, HitFog.MaxZoomDistance);
+                camera.fieldOfView = initial.Fov;
+                float distance = Mathf.Clamp(initial.Distance/scale, .45f, HitFog.MaxZoomDistance);
                 camera.transform.SetPositionAndRotation(focus-rotation*Vector3.forward*distance, rotation);
-                var (start,end) = fog.At(distance);
+                var (start,end) = fog.At(Vector3.Distance(camera.transform.position,center));
                 world.RenderHit(start,end);
                 width = Screen.width;
                 height = Screen.height;
                 if (!rendered) refreshAt = Time.unscaledTime+.15f;
                 else if (Time.unscaledTime >= refreshAt) refreshAt = float.PositiveInfinity;
+                sceneShownAt ??= Time.unscaledTimeAsDouble;
                 rendered = true;
                 dirty = false;
             }
@@ -199,17 +221,27 @@ namespace RaidReplay
             }
         }
 
-        public void Draw(int x, SwipeBlur blur)
+        public void Draw(int x)
         {
             if (!rendered || Event.current.type != EventType.Repaint) return;
             GUI.BeginGroup(new Rect(x, 0, Screen.width, Screen.height));
-            try { world.Draw(0, blur); }
+            try
+            {
+                world.Draw(0);
+                // Reveal the first loaded location over the same menu background.
+                // Orbit, zoom and selecting another hit keep the scene visible.
+                float cover = 1 - TabTransition.Fade(Time.unscaledTimeAsDouble - sceneShownAt.Value);
+                if (cover > 0)
+                    GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), ReplayUI.Background,
+                        ScaleMode.StretchToFill, true, 0, new Color(1, 1, 1, cover), 0, 0);
+            }
             finally { GUI.EndGroup(); }
         }
 
         public Vector2 Project(Vector3 point, Rect image)
         {
             var p = world.Camera.WorldToViewportPoint(point);
+            if (p.z <= HitCells.NearClip) return new Vector2(-1,-1);
             return new Vector2(image.x + p.x*image.width, image.yMax - p.y*image.height);
         }
 
@@ -238,6 +270,7 @@ namespace RaidReplay
             pose = other = null;
             selected = null;
             Point = Direction = null;
+            sceneShownAt = null;
             changed = dirty = rendered = Failed = false;
         }
     }

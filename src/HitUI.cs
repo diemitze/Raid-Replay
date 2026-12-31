@@ -10,7 +10,7 @@ namespace RaidReplay
     {
         enum HitFilter { All, Incoming, Outgoing }
         readonly HitView hitView = new();
-        readonly Scroller hitScroll = new();
+        readonly Scroller hitScroll = new(smooth:true);
         readonly List<HitRecord> visibleHits = new();
         static readonly Color32 Outgoing = new(115, 199, 215, 255);
         HitFilter hitFilter;
@@ -97,8 +97,8 @@ namespace RaidReplay
                     Pick("К АРХИВУ", "BACK TO ARCHIVE"))) SelectPage(Page.History);
                 return;
             }
-            float left = Mathf.Clamp(r.width*.229f, 372, 438);
-            float right = Mathf.Clamp(r.width*.20f, 318, 375);
+            float left = HitFraming.Left(r.width);
+            float right = HitFraming.Right(r.width);
             float height = Mathf.Min(body.height, 70 + 75*Mathf.Clamp(visibleHits.Count, 3, 10));
             HitList(new Rect(22, body.y, left, height));
             if (activeHit != null)

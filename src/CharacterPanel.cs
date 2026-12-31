@@ -26,6 +26,17 @@ namespace RaidReplay
         SimpleContextMenu menu;
         ArchiveItemContext menuContext;
         Rect bounds;
+        public bool Ready => equipmentTab && right;
+
+        public void Hide()
+        {
+            // Keep the initialized native item views, without invoking EFT's
+            // disable/close handlers or leaving any item on screen.
+            if (!Ready) return;
+            pressed = null;
+            if (scroll) scroll.StopMovement();
+            Place(new Rect(-2400, 0, 1190, 702));
+        }
         readonly Il2CppSystem.Collections.Generic.List<ItemView> views = new();
         readonly List<Popup> windows = new List<Popup>();
 
@@ -119,7 +130,9 @@ namespace RaidReplay
         public void Place(Rect area)
         {
             if (!equipmentTab) return;
-            bounds = new Rect(area.x, Screen.height - area.yMax, area.width, area.height);
+            var next = new Rect(area.x, Screen.height - area.yMax, area.width, area.height);
+            if (next == bounds) return;
+            bounds = next;
             float scale = Mathf.Min(area.width / 1190f, area.height / 702f);
             float x = area.center.x - 595 * scale, y = area.center.y - 351 * scale;
             SetRect(equipmentTab.RectTransform, x + 51 * scale, y + 24 * scale, 494, 650, scale);
@@ -380,6 +393,7 @@ namespace RaidReplay
             menu = null;
             right = null;
             equipmentTab = null;
+            bounds = default;
             containers = null;
             scroll = null;
             controller = null;

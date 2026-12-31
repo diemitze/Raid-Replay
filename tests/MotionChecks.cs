@@ -1,164 +1,265 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using UnityEngine;
 using V=System.Numerics.Vector3;
-using Q=System.Numerics.Quaternion;
 
 namespace RaidReplay
 {
     internal static partial class TapeChecks
     {
-        static float Distance(Vector3 a,Vector3 b)
-        {
-            float x=a.x-b.x,y=a.y-b.y,z=a.z-b.z;
-            return MathF.Sqrt(x*x+y*y+z*z);
-        }
-
-        static bool VerifyMotion(MotionIndex motion,float time,Pose pose,int local)
-        {
-            var b=pose.BonePositions;
-            if(b.Length<29)return false;
-            float lt=Distance(b[13],b[15]),ls=Distance(b[15],b[16]);
-            float rt=Distance(b[24],b[26]),rs=Distance(b[26],b[27]);
-            if(!motion.Apply(time,pose))return false;
-            Check(pose.Actor!=local && pose.Alive && !pose.Prone,"Protected pose changed");
-            Check(Math.Abs(lt-Distance(b[13],b[15]))<.0005 && Math.Abs(ls-Distance(b[15],b[16]))<.0005 &&
-                  Math.Abs(rt-Distance(b[24],b[26]))<.0005 && Math.Abs(rs-Distance(b[26],b[27]))<.0005,
-                  "Leg length changed");
-            for(int i=13;i<=28;i++)
-            {
-                if(i==18)i=24;
-                var q=pose.BoneRotations[i];
-                Check(Math.Abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1)<.001,"Invalid rotation");
-            }
-            return true;
-        }
-
-        // Two test keys exercise local rotation interpolation, without loading Unity.
-        static ClipCycle[] TestClips()
-        {
-            var cycle=new ClipCycle(2);
-            for(int i=0;i<2;i++)
-            {
-                int k=i*ClipCycle.Bones.Length;
-                void Key(int index,float x,float y,float z,float tilt=0)=>
-                    cycle.Keys[k+index]=new(new V(x,y,z),Q.CreateFromAxisAngle(V.UnitX,tilt));
-                Key(0,0,.89f,0);Key(1,0,.05f,0);Key(2,0,.16f,0);Key(3,0,.18f,0);
-                for(int s=0;s<2;s++)
-                {
-                    int j=4+5*s;
-                    Key(j,s==0?-.1f:.1f,0,0);
-                    Key(j+1,0,-.2f,.04f);
-                    Key(j+2,0,-.21f,.04f,i==s ? 1f : 0);
-                    Key(j+3,0,-.415f,-.08f);
-                    Key(j+4,0,-.04f,.14f);
-                }
-            }
-            var result=new ClipCycle[Locomotion.Count];
-            Array.Fill(result,cycle);
-            return result;
-        }
-
         static void MotionChecks(string root)
         {
-            var names=new System.Collections.Generic.HashSet<string>();
-            for(int i=0;i<Locomotion.Count;i++)Check(names.Add(Locomotion.Name(i)),"Duplicate clip");
-            string Select(float angle,float speed,bool crouch=false,bool sprint=false)=>
-                Locomotion.Name(Locomotion.Select(angle,speed,crouch,sprint));
-            Check(Select(-45,2.4f)=="walk_aim_320" && Select(45,2.4f)=="walk_aim_40" &&
-                Select(90,3.2f)=="run_aim_90" && Select(180,1)=="walk_aim_slow_180" &&
-                Select(-20,6)=="sprint_340" && Select(0,4,true)=="crouch_run_aim_0" &&
-                Select(0,3.4f,false,true)=="sprint_slow_0","EFT clip direction and gait");
-            foreach(int hz in new[]{20,30,60})
+            foreach(var rig in Enum.GetValues<CharacterRig>())
             {
-                string dir=Path.Combine(root,"motion"+hz);
-                using(var writer=new TapeWriter(dir))
-                {
-                    for(int i=0;i<3*hz;i++)
-                    {
-                        float t=(float)i/hz;
-                        var frame=new Frame{Time=t};
-                        for(int actor=0;actor<=9;actor++)
-                        {
-                            float z=actor==3 ? 0 : t*2;
-                            if(actor==6 && t>=1)z+=50;
-                            Vector3 At(float x,float y,float dz=0)=>Point(x,y,z+dz);
-                            var pose=new Pose{Actor=actor,ModelId=actor,Alive=actor!=4,Position=At(0,0),
-                                Rotation=new Quaternion{w=1},Look=new Quaternion{w=1},Eye=At(0,1.7f),
-                                Joints=new Vector3[18],BonePositions=new Vector3[71],BoneRotations=new Quaternion[71],
-                                Stance=actor>=5 ? .375f : -1,Prone=actor==5,Sprint=actor==7,Imitation=actor==8,HandsBusy=actor==7};
-                            var b=pose.BonePositions;
-                            Array.Fill(b,pose.Position);
-                            Array.Fill(pose.BoneRotations,new Quaternion{w=1});
-                            pose.Joints[3]=b[0]=At(0,.89f);
-                            b[1]=At(0,.94f);b[2]=At(0,1.10f);b[3]=At(0,1.28f);
-                            b[6]=At(0,1.56f);
-                            b[12]=At(-.1f,1.3f,.21f);
-                            b[60]=At(0,1.36f,.3f);
-                            b[30]=At(0,1);
-                            for(int s=0;s<2;s++)
-                            {
-                                int j=13+s*11;
-                                float x=s==0 ? -.1f : .1f;
-                                b[j]=At(x,.89f); b[j+1]=At(x,.69f,.04f);
-                                b[j+2]=At(x,.48f,.08f);
-                                float y=.065f;
-                                if((actor==2 || t>2.65f) && s==0)y+=.13f*(.5f+.5f*MathF.Sin(10*t));
-                                b[j+3]=At(x,y);
-                                b[j+4]=At(x,y-.04f,.14f);
-                            }
-                            if(actor==9)b[15]=pose.Position;
-                            frame.Poses.Add(pose);
-                        }
-                        Check(writer.Add(frame),"Motion fixture");
-                    }
-                }
-                var motion=new MotionIndex(0);
-                var deaths=TapeReader.ReadDeaths(dir,CancellationToken.None,motion);
-                Check(deaths.Bodies.Count==1 && deaths.Bodies.ContainsKey(4),"Death index with motion metadata");
-                using var raw=new TapeReader(dir);
-                using var replay=new TapeReader(dir){Motion=motion};
-                raw.Seek(1,out var untouched,out _,out _);
-                var test=untouched.Poses[1];
-                Check(motion.Find(1,test,out var chosen) && !motion.Apply(1,test),"Missing clips should leave tape alone");
-                Check(Locomotion.Name(chosen.Clip)=="walk_aim_0" && Math.Abs(chosen.Phase-.5f)<.01f,"Phase from recorded travel");
-                Check(motion.Find(1,untouched.Poses[8],out var low) && Locomotion.Name(low.Clip)=="crouch_aim_0","Recorded stance");
-                motion.Clips=TestClips();
-                int left=0,right=0;
-                for(int i=0;i<3*hz;i++)
-                {
-                    float t=(float)i/hz;
-                    raw.Seek(t,out var a,out _,out _);
-                    replay.Seek(t,out var b,out _,out _);
-                    foreach(var p in a.Poses)
-                    {
-                        var changed=b.Poses[p.Actor];
-                        if(p.Actor>=5)Check(Math.Abs(p.Stance-.375f)<.001 && p.Joints.Length==18 &&
-                            p.Prone==(p.Actor==5) && p.Sprint==(p.Actor==7) && p.Imitation==(p.Actor==8),"Movement state");
-                        if(p.Actor is 0 or 2 or 3 or 4 or 5 or 9 || t>2.7f || (p.Actor==6 && i==hz))
-                            for(int j=0;j<p.BonePositions.Length;j++)Check(Distance(p.BonePositions[j],changed.BonePositions[j])==0,"Unwanted repair "+p.Actor+" at "+t);
-                        if(p.Actor==1 && t>.2f && t<2.4f)
-                        {
-                            if(changed.BonePositions[16].y>.12f)left++;
-                            if(changed.BonePositions[27].y>.12f)right++;
-                            Check(VerifyMotion(motion,t,p,0),"Gap inside walk");
-                            Position(p.BonePositions[16],changed.BonePositions[16]);
-                        }
-                        if(p.Actor==7)
-                        {
-                            Check(changed.HandsBusy && Distance(p.BonePositions[30],changed.BonePositions[30])==0,"Finger or action changed");
-                            Check(Math.Abs(Distance(p.BonePositions[12],p.BonePositions[60])-Distance(changed.BonePositions[12],changed.BonePositions[60]))<.0001,"Lost grip");
-                        }
-                    }
-                }
-                Check(left>hz/4 && right>hz/4,"Missing alternating steps");
-                replay.Seek(1.05f,out var first,out _,out _);
-                replay.Seek(0,out _,out _,out _);
-                replay.Seek(1.05f,out var again,out _,out _);
-                Check(Distance(first.Poses[1].BonePositions[16],again.Poses[1].BonePositions[16])==0,"Seek phase");
+                if(rig==CharacterRig.Unknown)continue;
+                Check(CharacterControllers.Select(CharacterControllers.Name(rig)+" (Clone)",false)==rig,"Controller ID");
+                Check(CharacterControllers.Asset(rig).StartsWith("assets/content/characters/controllers/") &&
+                    !CharacterControllers.Asset(rig).Contains(".."),"Controller asset");
             }
-            Console.WriteLine("PASS • EFT clip selection, missing clips, test keys, live legs, idle, prone, death, teleport, hands, seek, 20/30/60 Hz");
+            Check(CharacterControllers.Select(null,true)==CharacterRig.Bot &&
+                CharacterControllers.Select("other",false)==CharacterRig.Player,"Unknown controller");
+            Check(Enum.GetValues<Switch>().Select((s,i)=>(uint)s==(1u<<i)).All(v=>v),"Stable flag IDs");
+            Check(AnimatorNames.Layers.Distinct().Count()==AnimatorNames.Layers.Length &&
+                AnimatorNames.HandBools.Length<64 && (int)Axis.Count==35 && AnimatorNames.FlagCount<=32 &&
+                AnimatorNames.HandIntegers.Length+AnimatorNames.HandFloats.Length<64 &&
+                AnimatorNames.Integers.Length+(int)Axis.Count<64,"Channel layout");
+
+            var move=new MotionFrame();
+            LegacyMotion.Movement(move,new V(0,0,3.36f));
+            Check(move.Has(Switch.Inert) && !move.Has(Switch.Sprint) && move[Axis.Speed]>.99f &&
+                move[Axis.Direct_Y]==1 && MotionSync.Entry(move).EndsWith(".MOVE"),"Walking");
+            LegacyMotion.Movement(move,new V(-4,0,5));
+            Check(move[Axis.Direct_X]==-.8f && move[Axis.Direct_Y]==1 && move.Has(Switch.Sprint) &&
+                MotionSync.Entry(move).EndsWith(".Sprint"),"Diagonal sprint");
+            LegacyMotion.Movement(move,new V(0,0,-6));
+            Check(!move.Has(Switch.Sprint) && move[Axis.Direct_Y]==-1 && move[Axis.Direct]==3,"Backwards sprint");
+            LegacyMotion.Movement(move,new V(0,0,15));
+            Check(!move.Has(Switch.Inert) && MotionSync.Entry(move).EndsWith(".Idle_Aim"),"Teleport");
+            var idle=new Pose{Position=Point(5,1,2),Rotation=new Quaternion{w=1},Look=new Quaternion{w=1},
+                Stance=.35f,Alive=true,HandsBusy=true,Prone=true};
+            var copy=new Pose{Position=Point(5.1f,1,2),Alive=true};
+            var old=LegacyMotion.From(idle,copy,.05f,true);
+            Check(old[Axis.Level]==.35f && old[Axis.Direct_X]==1 && old[Axis.Direct_Y]==0 && old.Bot &&
+                old.Has(Switch.ProneReload) && MotionSync.Entry(old).EndsWith(".Prone"),"Old raid");
+            Check(!LegacyMotion.From(idle,copy,0,false).Has(Switch.Inert),"Zero interval");
+            copy.Alive=false;
+            Check(!LegacyMotion.From(idle,copy,.05f,false).Has(Switch.Inert),"Death boundary");
+            LegacyMotion.Look(move,new Quaternion{w=1},new Quaternion{x=.38268343f,w=.9238795f});
+            Check(Math.Abs(move[Axis.Aim_angle]-45)<.01f,"Pitch");
+            LegacyMotion.Look(move,new Quaternion{w=1},new Quaternion{y=.38268343f,w=.9238795f});
+            Check(Math.Abs(move[Axis.DeltaRotation]-45)<.01f,"Heading");
+
+            var a=new LayerSample(0,11,.9f,.2f,12,.1f,.3f);
+            var b=new LayerSample(0,11,.1f,.8f,12,.3f,.9f);
+            var mid=a.Blend(b,.5f);
+            Check(Math.Abs(mid.Phase)<.00001f && Math.Abs(mid.NextPhase-.2f)<.00001f &&
+                Math.Abs(mid.Mix-.6f)<.00001f && mid.Weight==.5f,"State wrap or transition");
+            Check(a.Blend(b,1)==b && a.Blend(b,0)==a && a.Blend(b with {Id=1},.5f)==a,"Layer endpoints");
+            Check(a.Blend(b with {State=12},.75f).Mix>.8f &&
+                a.Blend(b with {State=21},.75f).State==11,"Transitions and cuts");
+            var x=new AnimatorInput(false){Layers=new[]{a}};
+            var y=new AnimatorInput(false){Layers=new[]{b with {Id=1},b}};
+            Check(x.Sample(0,y,.5f)==mid,"Layer index mapping");
+            Check(!MotionSync.Correct(a,11,.93f,12,false) && MotionSync.Correct(a,11,.93f,0,false) &&
+                MotionSync.Correct(a,11,.93f,12,true) && !MotionSync.Correct(a,12,0,0,false) &&
+                !MotionSync.Correct(default,0,0,0,true),"Native transition retained or missed action corrected");
+            Check(AnimationStep.Between(7,7,false)==new AnimationStep(false,0,0) &&
+                AnimationStep.Between(4,3,false).Seek && AnimationStep.Between(1,2,false).Seek &&
+                AnimationStep.Between(1,1.05f,true).Seek && AnimationStep.Between(float.NaN,0,false).Seek,
+                "Pause, reverse, discontinuity and explicit seek");
+            foreach(int fps in new[]{24,30,60})foreach(float speed in new[]{.25f,1,2,4})
+            {
+                double elapsed=0;
+                for(int i=1;i<=fps*30;i++)
+                {
+                    var s=AnimationStep.Between((i-1)*speed/fps,i*speed/fps,false);
+                    Check(!s.Seek && s.Count is >0 and <=15 && s.Delta<=.016667f,"Frame step limit");
+                    elapsed+=s.Delta*s.Count;
+                }
+                Check(Math.Abs(elapsed-30*speed)<.0001,"Animation drift at "+fps+" fps");
+            }
+            TapeMotionChecks(root);
+            ActionTrackChecks(root);
+            Console.WriteLine("PASS • EFT input channels, layer clocks, transitions, legacy motion, 24/30/60 fps, pause, seeks");
+        }
+
+        static void ActionTrackChecks(string root)
+        {
+            var lib=new Library(Path.Combine(root,"action-archive"),_=>{});
+            var info=new RaidInfo{Version=2,Duration=2,Actors={new Actor(),new Actor()}};
+            string dir=lib.Folder(info);
+            using(var writer=new TapeWriter(dir))
+            {
+                for(int tick=0;tick<=60;tick++)
+                {
+                    var frame=Controls(tick);
+                    var m=frame.Poses[0].Motion;
+                    m.Commands=true;
+                    m.HandsIdle=tick<29 || tick==39;
+                    m.Triggers=tick switch {29=>1u,40=>4u,_=>0u};
+                    m.Resets=tick==37 ? 1u:0;
+                    m.Body.Layers=Array.Empty<LayerSample>();
+                    m.Hands.Layers=Array.Empty<LayerSample>();
+                    Enqueue(writer,frame);
+                }
+            }
+            Library.Commit(dir,info);
+            using(var tape=new TapeReader(dir))
+            {
+                var history=new System.Collections.Generic.List<MotionSample>();
+                void Seek(int tick,float previous=float.NaN)
+                {
+                    tape.Seek(tick/30f,out var frame,out _,out _);
+                    tape.MotionHistory(frame.Poses[0],previous,float.IsNaN(previous),history,hands:true);
+                }
+                Seek(38);
+                Check(history.Count==11 && history[^1].Motion.HandsIdle && history[^2].Motion.Triggers==1 &&
+                    history[^2].Motion.Has(Switch.Sprint) && history[1].Motion.Resets==1,"Action across chunks");
+                Seek(41,38/30f);
+                Check(history.Count==3 && history[1].Motion.Triggers==4,"Crossed magazine check");
+                Seek(41,41/30f);
+                Check(history.Count==0,"Paused command");
+                Seek(47);
+                Check(history.Count==3 && history.All(x=>x.Motion.Triggers==0),"Previous weapon command");
+                Seek(42);
+                Check(history.Count==4 && history[^1].Motion.HandsIdle,"Backwards into check");
+            }
+            lib.Delete(info);
+            Console.WriteLine("PASS • command track, sprint + reload, magazine check, skipped frames, cuts and weapon change");
+        }
+
+        static Frame Controls(int tick,int hz=30)
+        {
+            var frame=Generate(tick,hz,2);
+            foreach(var p in frame.Poses)
+            {
+                if(!p.Alive)continue;
+                var m=p.Motion=new MotionFrame {Bot=p.Actor>0,Imitation=p.Actor>0 && tick%7==0};
+                m[Axis.Speed]=.628f;
+                m[Axis.Tilt]=-2.25f;
+                m[Axis.Direct_X]=-.66f;
+                m[Axis.Level]=.65f;
+                m.Set(Switch.Sprint,true);
+                m.Set(Switch.Inert,true);
+                m.Set(Switch.BtrItemUse,true);
+                m.Body.Integers[0]=1;
+                m.Body.Rate=1.5f;
+                m.Body.Integers[1]=-1;
+                m.Body.Layers=new[]{new LayerSample(0,2134,tick*.04f,1,123,.19f,.42f),
+                    new LayerSample(1,-20,1.2f,.25f),new LayerSample(15,0,0,0)};
+                if(!m.Imitation)
+                {
+                    m.Hands=new AnimatorInput(true){Flags=(1UL<<53)|134,Layers=new[]{new LayerSample(0,-13,.5f,1)}};
+                    m.Hands.Integers[0]=27;
+                    m.Hands.Values[0]=1.25f;
+                    m.Hands.Values[^1]=.5f;
+                    m.Hands.Integers[^1]=-22;
+                }
+                var weapon=Point(p.Position.x,p.Position.y+1.4f,p.Position.z+.24f);
+                m.Weapon=new ItemAnchor(weapon,p.Rotation);
+                if(p.Actor>0)m.Prop=new ItemAnchor(p.Joints[16],p.Look);
+                p.BonePositions=null;
+                p.BoneRotations=null;
+            }
+            return frame;
+        }
+
+        static void TapeMotionChecks(string root)
+        {
+            byte[] Encode(Frame frame)
+            {
+                using var buf=new MemoryStream();
+                using var w=new BinaryWriter(buf);
+                Codec.Encode(w,frame);
+                return buf.ToArray();
+            }
+            Frame Decode(byte[] data,bool compact=true,bool dead=false)
+            {
+                using var r=new BinaryReader(new MemoryStream(data));
+                var frame=Codec.Decode(r,dead,compact);
+                Check(r.BaseStream.Position==data.Length,"Motion boundary");
+                return frame;
+            }
+            var legacy=Generate(15,30,2);
+            var original=Encode(legacy);
+            Same(legacy,Decode(original,false));
+            Same(legacy,Decode(original));
+            var sample=Controls(15);
+            var commands=Controls(15);
+            var action=commands.Poses[0].Motion;
+            action.Commands=true;
+            action.Triggers=1u<<21;
+            Check(Decode(Encode(commands)).Poses[0].Motion.Triggers==action.Triggers,"High command bit");
+            action.Resets=action.Triggers;
+            Invalid(()=>Encode(commands),"Contradictory trigger");
+            action.Resets=0;
+            action.Triggers=1u<<AnimatorNames.HandTriggers.Length;
+            Invalid(()=>Encode(commands),"Unknown trigger");
+            var compact=Encode(sample);
+            Check(compact.Length<original.Length/2,"Compact format kept the whole skeleton");
+            var decoded=Decode(compact);
+            var p=decoded.Poses[0];
+            Check(p.Motion!=null && p.BonePositions.Length==0 && p.BoneRotations.Length==0 &&
+                p.Stance is >.649f and <.651f && p.Sprint && !p.Prone && p.Motion.Has(Switch.BtrItemUse),"Body channels");
+            Check(p.Motion.Body.Rate==1.5f && p.Motion.Hands?.Flags==((1UL<<53)|134) && p.Motion.Hands.Integers[0]==27 && p.Motion.Hands.Values[0]==1.25f &&
+                p.Motion.Hands.Values[^1]==.5f && p.Motion.Hands.Integers[^1]==-22 &&
+                p.Motion.Body.Integers[1]==-1 && p.Motion.Body.Layers[0].Next==123 &&
+                Math.Abs(p.Motion.Body.Layers[0].Mix-.42f)<.002f && p.Motion.Body.Layers[1].State==-20 &&
+                Math.Abs(p.Motion[Axis.Speed]-.628f)<.0005f && p.Motion[Axis.Tilt]==-2.25f,"Item, layers, signed inputs");
+            Position(sample.Poses[0].Joints[17],p.Joints[17]);
+            Check(p.Anchor(FilmRig.Mesh,out var item) && !p.Anchor(FilmRig.Prop,out _) &&
+                decoded.Poses[1].Anchor(FilmRig.Prop,out _) && !p.Anchor(10,out _),"Rigid anchors");
+            Position(sample.Poses[0].Motion.Weapon.Value.Position,item.Position);
+            Check(Decode(compact,true,true).Poses.Count==0 && Decode(Encode(Controls(89)),true,true).Poses.Count==1,
+                "Fast death scan with mixed poses");
+            Invalid(()=>Decode(compact,false),"Old reader accepted new tag");
+            for(int i=0;i<compact.Length;i++)Invalid(()=>Decode(compact[..i]),"Truncated control block "+i);
+            void Damage(int offset,params byte[] bytes)
+            {
+                var bad=(byte[])compact.Clone();
+                bytes.CopyTo(bad,offset);
+                Invalid(()=>Decode(bad),"Invalid control bytes at "+offset);
+            }
+            Damage(8,0);
+            Damage(50,0,0);
+            Damage(50,255,255);
+            Damage(52,255);
+            Damage(82,255); // first actor has a single anchor
+            Damage(83,0,0); // invalid animator speed
+            Damage(85,0,124); // nonfinite Half
+            Damage(50,(byte)(compact[50]-1),compact[51]);
+            var invalid=Controls(1);
+            invalid.Poses[0].Motion.Body.Layers=new[]{new LayerSample(0,1,1,1),new LayerSample(0,1,2,1)};
+            Invalid(()=>Encode(invalid),"Duplicate layers");
+            invalid.Poses[0].Motion.Body.Layers=Array.Empty<LayerSample>();
+            invalid.Poses[0].Motion[Axis.Speed]=float.NaN;
+            Invalid(()=>Encode(invalid),"Nonfinite input");
+
+            var lib=new Library(Path.Combine(root,"control-archive"),_=>{});
+            var info=new RaidInfo{Version=2,Duration=4,Map="factory4_day",MapKey="factory4_day",Actors={
+                new Actor{Rig=CharacterRig.Player},new Actor{Rig=CharacterRig.Bot}}};
+            string dir=lib.Folder(info);
+            using(var writer=new TapeWriter(dir))
+                for(int tick=0;tick<=120;tick++)Enqueue(writer,Controls(tick));
+            Library.Commit(dir,info);
+            Check(lib.All().Single().Actors[1].Rig==CharacterRig.Bot,"Saved rig identity");
+            var deaths=TapeReader.ReadDeaths(dir,CancellationToken.None);
+            Check(deaths.Bodies.Count==1 && deaths.Bodies[1].Start==83/30f,"Compact death index");
+            using(var reader=new TapeReader(dir))
+            {
+                foreach(float t in new[]{.1f,1,2.95f,1.2f,3.8f,4f,0,.998f})
+                {
+                    reader.Seek(t,out var one,out var two,out float blend);
+                    Check(one.Time<=t && two.Time>=t && blend is >=0 and <=1 &&
+                        Math.Abs(one.Poses[0].Motion.Body.Layers[0].Phase-one.Time*1.2f)<.0001f,"Compact seek "+t);
+                    if(one.Time>=2.75f)Check(one.Poses[1].Motion==null && one.Poses[1].BonePositions.Length>=29,
+                        "Ragdoll removed");
+                }
+            }
+            lib.Delete(info);
+            Console.WriteLine($"PASS • RRP1/RRP2 roundtrip, mixed bodies, damage checks, raw fixture {original.Length} -> {compact.Length} bytes");
         }
     }
 }

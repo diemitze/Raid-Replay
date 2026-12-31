@@ -29,7 +29,8 @@ namespace RaidReplay
         readonly TapeReader tape;
         readonly System.Threading.CancellationTokenSource scan=new();
         readonly Task<BodyTimeline> bodyScan;
-        readonly MotionIndex motion;
+        int motionRevision;
+        float sampleSeconds;
         GameLocomotion locomotion;
         BodyTimeline bodies;
         readonly ModelIndex models;
@@ -96,6 +97,10 @@ namespace RaidReplay
         readonly int opened=Time.frameCount;
         readonly Dictionary<Camera,int> masks=new Dictionary<Camera,int>();
         Task loading,leaving;
+        ScreenFade screenFade;
+        bool firstFrameReady, exitRequested, showUnload;
+        double unloadAt;
+        string unloadStatus;
         Preview inspection;
         Camera Cam=>world.Camera;
         Transform Lens=>Cam.transform;
@@ -111,18 +116,18 @@ namespace RaidReplay
         readonly ReplaySettings settings;
         public Viewer(Library library,ReplayMap map,RaidInfo info,Gear gear,ReplaySettings settings,int kill=-1)
         {
+            screenFade.Reveal();
             this.settings=settings;
             this.map=map; this.info=info; this.gear=gear;
             try
             {
                 string dir=directory=library.Folder(info);
-                models=new ModelIndex(dir);
+                models=new ModelIndex(dir,gear==null ? info:null);
                 if(gear==null)
                 {
                     tape=new TapeReader(dir);
                     var token=scan.Token;
-                    motion=new MotionIndex(info.LocalActor);
-                    bodyScan=Task.Run(()=>TapeReader.ReadDeaths(dir,token,motion),token);
+                    bodyScan=Task.Run(()=>TapeReader.ReadDeaths(dir,token),token);
                     shots=library.Shots(info);
                     string location=info.Map.ToLowerInvariant();
                     indoor=location=="interchange" || location.StartsWith("factory") || location.StartsWith("laboratory") || location=="labyrinth";
@@ -133,6 +138,7 @@ namespace RaidReplay
                     for(int i=0;i<tracks.Length;i++) tracks[i]=new Track();
                 }
                 world=new WorldGraphics();
+                if(gear==null) world.LoadRaidLighting(directory);
                 foreach(var camera in Camera.allCameras)
                 {
                     if(camera==Cam || (camera.cullingMask & world.Mask)==0) continue;
@@ -141,6 +147,7 @@ namespace RaidReplay
                 }
                 if(gear==null)
                 {
+                    renderGate=new ReplayRenderGate(RenderPreparedFrame);
                     loading=map.Load(info,world);
                     ownsLocation=true;
                 }
@@ -152,24 +159,53 @@ namespace RaidReplay
             }
             catch{Dispose();throw;}
         }
+        readonly ReplayRenderGate renderGate;
         void Leave()
         {
-            if(leaving!=null)return;
+            if(exitRequested)return;
+            exitRequested=true;
+            screenFade.Cover();
+            sound?.Silence();
             Plugin.Log.Note("Leave replay | "+DiagnosticState);
+        }
+        void BeginUnload()
+        {
             if(gear!=null){Done=true;return;}
             sound?.Dispose();
+            foreach(var tr in tracks)tr?.Dispose();
             objects?.Dispose();
             locomotion?.Dispose();
-            foreach(var tr in tracks)tr?.Dispose();
+            unloadAt=Time.unscaledTimeAsDouble;
+            world?.ReleaseRaidRenderer();
             leaving=map.Unload();
         }
         public void Update()
         {
             if(Done || opened==Time.frameCount)return;
             if(gear==null)SilenceMenu();
-            if(leaving!=null)
+            if(exitRequested)
             {
-                if(leaving.IsCompleted){ if(leaving.IsFaulted)Plugin.Log.LogError("Unload replay", leaving.Exception); Done=true; }
+                if(leaving==null)
+                {
+                    if(screenFade.Covered)BeginUnload();
+                    return;
+                }
+                if(!leaving.IsCompleted)
+                {
+                    // A quick cancellation goes straight back to the archive.
+                    // Only expose progress if unloading actually takes time.
+                    if(!showUnload && Time.unscaledTimeAsDouble-unloadAt>.35)
+                    {
+                        showUnload=true;
+                        screenFade.Reveal();
+                    }
+                    if(!string.IsNullOrEmpty(map.Progress))unloadStatus=map.Progress;
+                    return;
+                }
+                screenFade.Cover();
+                if(!screenFade.Covered)return;
+                if(leaving.IsFaulted)Plugin.Log.LogError("Unload replay", leaving.Exception);
+                Done=true;
                 return;
             }
             if(Input.GetKeyDown(KeyCode.Escape))
@@ -179,6 +215,16 @@ namespace RaidReplay
                 Leave();return;
             }
             if(failure!=null) return;
+            if(firstFrameReady && !started)
+            {
+                if(!screenFade.Covered)return;
+                started=true;
+                hintStart=Time.unscaledTime;
+                screenFade.Reveal();
+                return;
+            }
+            // Keep the first rendered frame still and silent until it is visible.
+            if(started && !screenFade.Clear)return;
             try
             {
                 if(loading!=null)
@@ -191,8 +237,8 @@ namespace RaidReplay
                         Plugin.Log.Note($"Lab cylinders | models={map.Cylinders.Count} explosions={bursts}");
                     }
                     sound=new ReplaySound(directory,world);
-                    objects=new ReplayObjects(directory,info,world);
-                    locomotion=new GameLocomotion();
+                    objects=new ReplayObjects(directory,info,world,tape,shots);
+                    if(gear==null)locomotion=new GameLocomotion(info);
                     try{doors=DoorTape.Load(directory,map.Doors);}
                     catch(Exception error){Plugin.Log.LogWarning("Движение дверей", error);}
                 }
@@ -213,37 +259,33 @@ namespace RaidReplay
                     if(bodyScan.IsCompletedSuccessfully)
                     {
                         bodies=bodyScan.Result;
-                        motion.Clips=locomotion.Cycles;
-                        tape.Motion=motion;
-                        Plugin.Log.LogInfo($"Гибридное движение • ботов {motion.Actors}, кадров с застывшими ногами {motion.Samples}");
                     }
                     else { bodies=new BodyTimeline(); Plugin.Log.LogWarning("Индекс погибших", bodyScan.Exception); }
                     Plugin.Log.LogInfo($"Погибших в записи • {bodies.Bodies.Count}");
                 }
-                if(Input.GetKeyDown(KeyCode.F1)) {help=!help; viewSettings=false; hidden=false;seekDrag=false;}
-                if(Input.GetKeyDown(KeyCode.H) && !help) {hidden=!hidden;seekDrag=false;}
-                if(!help) Controls();
-                if(!paused && !help && !seekDrag && started && !waitForModels)
                 {
-                    time=Mathf.Min(info.Duration,time+Time.unscaledDeltaTime*rates[speed]);
-                    if(time>=info.Duration) paused=true;
+                    if(Input.GetKeyDown(KeyCode.F1)) {help=!help; viewSettings=false; hidden=false;seekDrag=false;}
+                    if(Input.GetKeyDown(KeyCode.H) && !help) {hidden=!hidden;seekDrag=false;}
+                    if(!help) Controls();
+                    if(!paused && !help && !seekDrag && started && !waitForModels)
+                    {
+                        time=Mathf.Min(info.Duration,time+Time.unscaledDeltaTime*rates[speed]);
+                        if(time>=info.Duration) paused=true;
+                    }
                 }
                 Locate();
-                if(motion.Applied>0 && !reportedClips)
-                {
-                    reportedClips=true;
-                    Plugin.Log.LogInfo($"Анимации EFT • применены к позам ботов при чтении блока • {motion.Applied}");
-                }
                 doors?.Apply(time);
                 map.Cylinders.Apply(time);
-                if(!started)
                 {
-                    if(visible.Count==0) throw new InvalidOperationException(Language.Pick("В первом кадре нет персонажей.", "No characters in the first frame."));
-                    Approach(alive.Contains(info.LocalActor) ? info.LocalActor : visible[0]);
+                    if(!started)
+                    {
+                        if(visible.Count==0) throw new InvalidOperationException(Language.Pick("В первом кадре нет персонажей.", "No characters in the first frame."));
+                        Approach(alive.Contains(info.LocalActor) ? info.LocalActor : visible[0]);
+                    }
+                    if(attached>=0 && !alive.Contains(attached)) Detach();
+                    if(!help) Navigate();
+                    Follow();
                 }
-                if(attached>=0 && !alive.Contains(attached)) Detach();
-                if(!help) Navigate();
-                Follow();
                 DrawScene();
                 if(waitForModels && pending==0)
                 {
@@ -255,24 +297,35 @@ namespace RaidReplay
                     waitForModels=false;
                 }
                 if(!started && waitForModels)return;
+                if(started)
+                {
+                    bool hold=paused || help || seekDrag || waitForModels;
+                    sound.Sync(time,rates[speed],hold);
+                    if(!hold)PlayReports();
+                }
+                renderGate.Queue();
+            }
+            catch(Exception e){PlaybackFailure(e);}
+        }
+        void RenderPreparedFrame()
+        {
+            if(closed || exitRequested || failure!=null)return;
+            try
+            {
+                RenderPlayback();
                 if(!started)
                 {
-                    hintStart=Time.unscaledTime;
+                    FirstFrame();
                     Plugin.Log.Note("Playback started | "+DiagnosticState);
                 }
-                started=true;
-                bool hold=paused || help || seekDrag || waitForModels;
-                sound.Sync(time,rates[speed],hold);
-                if(!hold)PlayReports();
-                world.Brightness=settings.Brightness.Value*.01f;
-                world.Render(vision,false,tactical);
             }
-            catch(Exception e)
-            {
-                sound?.Silence();
-                failure=e.GetBaseException().Message;
-                Plugin.Log.LogError("Не удалось воспроизвести запись | "+DiagnosticState, e);
-            }
+            catch(Exception e){PlaybackFailure(e);}
+        }
+        void PlaybackFailure(Exception e)
+        {
+            sound?.Silence();
+            failure=e.GetBaseException().Message;
+            Plugin.Log.LogError("Не удалось воспроизвести запись | "+DiagnosticState, e);
         }
         internal string DiagnosticState => $"t={time:F2}s speed={rates[speed]} paused={paused} help={help} seek={seekDrag} " +
             $"tactical={tactical} vision={vision} camera={attached} visible={visible.Count} missing={missing} pending={pending} scenes={map.LoadedCount}";
@@ -288,6 +341,12 @@ namespace RaidReplay
                 sound.Report(shot,tr.Model.Audio,indoor,rates[speed],nextReport);
             }
         }
+        void FirstFrame()
+        {
+            if(firstFrameReady)return;
+            firstFrameReady=true;
+            screenFade.Cover();
+        }
         void Inspect()
         {
             if(inspection.Failed) throw new InvalidOperationException(Language.Pick("Игра не смогла загрузить эту модель оружия.", "Could not load this weapon model."));
@@ -300,7 +359,7 @@ namespace RaidReplay
             Lens.rotation=Quaternion.Euler(pitch,yaw,0);
             Lens.position=bounds.center-Lens.forward*Mathf.Max(.17f,bounds.extents.magnitude*3.1f*zoom);
             world.Render(0,true,false);
-            started=true;
+            FirstFrame();
         }
         void Controls()
         {
@@ -315,8 +374,8 @@ namespace RaidReplay
             if(Input.GetKeyDown(KeyCode.Minus)) speed=Math.Max(0,speed-1);
             if(Input.GetKeyDown(KeyCode.Equals)) speed=Math.Min(rates.Length-1,speed+1);
             if(Input.GetKeyDown(KeyCode.G)) settings.Trajectories.Value=!settings.Trajectories.Value;
-            if(Input.GetKeyDown(KeyCode.LeftBracket)) Brighten(-10);
-            if(Input.GetKeyDown(KeyCode.RightBracket)) Brighten(10);
+            if(tactical && Input.GetKeyDown(KeyCode.LeftBracket)) Brighten(-10);
+            if(tactical && Input.GetKeyDown(KeyCode.RightBracket)) Brighten(10);
             if(Input.GetKeyDown(KeyCode.J)) JumpKill(false);
             if(Input.GetKeyDown(KeyCode.K)) JumpKill(true);
         }
@@ -326,10 +385,12 @@ namespace RaidReplay
         }
         void Seek(float value)
         {
+            ++motionRevision;
             selectedKill=-1;
             time=Mathf.Clamp(value,0,info.Duration);
-            nextReport=0;
-            while(nextReport<shots.Count && shots[nextReport].Time<time)nextReport++;
+            int low=0,high=shots.Count;
+            while(low<high){int mid=(low+high)/2;if(shots[mid].Time<time)low=mid+1;else high=mid;}
+            nextReport=low;
             if(tracks!=null) foreach(var tr in tracks) if(tr!=null)tr.LastShot=-1;
             waitForModels=true;
             sound?.Silence();
@@ -359,6 +420,7 @@ namespace RaidReplay
         void Locate()
         {
             tape.Seek(time,out var a,out var b,out float t);
+            sampleSeconds=b.Time-a.Time;
             foreach(int i in visible) tracks[i].A=tracks[i].B=null;
             alive.Clear();visible.Clear();
             foreach(var p in a.Poses)
@@ -388,14 +450,15 @@ namespace RaidReplay
             foreach(int i in visible)
             {
                 var tr=tracks[i];
-                tr.Blend=tr.A.ModelId==tr.B.ModelId ? t : 0;
+                // A new item cuts the hand track only. Keep the root moving
+                // with the recorded eye and position across the switch.
+                tr.Blend=t;
                 tr.Position=Vector3.Lerp(tr.A.Position,tr.B.Position,t);
                 tr.Eye=Vector3.Lerp(tr.A.Eye,tr.B.Eye,t);
                 tr.Look=Quaternion.Slerp(tr.A.Look,tr.B.Look,t);
             }
             alive.Sort();
         }
-        bool reportedClips;
         void Step(int dir)
         {
             if(alive.Count==0)return;
@@ -485,6 +548,16 @@ namespace RaidReplay
             Lens.SetPositionAndRotation(tr.Eye,tr.Look);
             Cam.fieldOfView=Mathf.Clamp(Mathf.Lerp(tr.A.Fov,tr.B.Fov,tr.Blend),15,120);
         }
+        void RenderPlayback()
+        {
+            world.SetReplayTime(time);
+            if(tactical)
+            {
+                world.Brightness=settings.Brightness.Value*.01f;
+                world.Render(vision,false,true);
+            }
+            else world.RenderRaid(Math.Max(1,Screen.width),Math.Max(1,Screen.height),vision);
+        }
         void DrawScene()
         {
             world.BeginLines();
@@ -527,8 +600,15 @@ namespace RaidReplay
                 if(tr.Model?.Ready==true)
                 {
                     tr.Model.Tactical(tactical && vision!=2 ? world.Side(info,i) : null,world.Rifle,tactical);
-                    tr.Model.Place(tr.A,tr.B,tr.Blend,i==attached);
-                    if(tr.A.Alive)objects.Hand(i,tr.A,tr.B,tr.Blend,tr.Model.RightPalm);
+                    var rig=GameLocomotion.Resolve(info,i);
+                    tr.Model.Animate(tr.A,tr.B,tr.Blend,i==attached,time,sampleSeconds,motionRevision,
+                        locomotion.For(rig),rig is CharacterRig.Bot or CharacterRig.Boar or CharacterRig.Tagilla,tape);
+                    if(tr.A.Alive)
+                    {
+                        if(tr.Model.Id==wanted && tr.Model.HasGrenade)
+                            tr.Model.ShowGrenade(!objects.Released(tr.A,time));
+                        else objects.Hand(i,tr.A,tr.B,tr.Blend,tr.Model.RightPalm);
+                    }
                     if(tr.FallAge>=0) tr.Model.Settle(tr.Position,tr.Look,tr.FallAge);
                 }
                 if(tactical && i!=attached && tr.A.Alive)
@@ -537,6 +617,7 @@ namespace RaidReplay
                     world.Stroke(tr.AimLine,world.Aim,.015f);
                 }
             }
+            DrawShots();
             objects.EndFrame();
             float ttl=settings.TrailSeconds(tactical);
             float window=tactical ? Math.Max(.16f,ttl) : ttl;
@@ -546,7 +627,7 @@ namespace RaidReplay
             {
                 var s=shots[i];
                 float age=time-s.Time;
-                if(tactical && age<.16f)
+                if(tactical && !s.Secondary && age<.16f)
                 {
                     int actor=s.Actor;
                     if(actor<0)actor=NearestMuzzle(s.Points[0]);
@@ -558,6 +639,37 @@ namespace RaidReplay
                     tactical ? Mathf.Lerp(.042f,.008f,(time-s.Time)/ttl) : .014f);
             }
         }
+        readonly Dictionary<int,Shot> reports=new();
+        void DrawShots()
+        {
+            bool show=!tactical;
+            objects.DrawImpacts(time,show);
+            reports.Clear();
+            if(show)
+            {
+                for(int i=BallisticEvents.After(shots,time,false)-1;i>=0;i--)
+                {
+                    var shot=shots[i];
+                    float age=time-shot.Time;
+                    if(age>1f)break;
+                    if(shot.Secondary)continue;
+                    var start=shot.Points[0];
+                    int actor=shot.Actor<0 ? NearestMuzzle(start):shot.Actor;
+                    if((uint)actor>=(uint)tracks.Length || reports.ContainsKey(actor))continue;
+                    var tr=tracks[actor];
+                    if(tr.A==null || !tr.A.Alive || (start-tr.Position).sqrMagnitude>9)continue;
+                    reports.Add(actor,shot);
+                }
+            }
+            foreach(int actor in visible)
+            {
+                var tr=tracks[actor];
+                if(tr.Model?.Ready!=true)continue;
+                reports.TryGetValue(actor,out var shot);
+                tr.Model.ShowMuzzle(tr.Model.Id==tr.A.ModelId ? shot:null,time,world.Mask);
+            }
+        }
+
         int NearestMuzzle(Vector3 origin)
         {
             float nearest=.45f*.45f;
@@ -577,16 +689,18 @@ namespace RaidReplay
         {
             if(closed)return;
             closed=true;
+            renderGate?.Dispose();
             scan.Cancel();scan.Dispose();
             foreach(var pair in music) if(pair.Key) pair.Key.mute=pair.Value;
             music.Clear();
             try
             {
                 inspection?.Dispose();
-                locomotion?.Dispose();
                 sound?.Dispose();
-                objects?.Dispose();
                 if(tracks!=null) foreach(var tr in tracks)tr?.Dispose();
+                objects?.Dispose();
+                locomotion?.Dispose();
+                world?.ReleaseRaidRenderer();
                 if(ownsLocation && leaving==null) _=map.Unload();
             }
             finally

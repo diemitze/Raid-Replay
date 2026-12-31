@@ -6,7 +6,7 @@ using Object=UnityEngine.Object;
 
 namespace RaidReplay
 {
-    internal sealed class WorldGraphics : IDisposable
+    internal sealed partial class WorldGraphics : IDisposable
     {
         public readonly GameObject Root;
         public readonly Camera Camera;
@@ -124,7 +124,7 @@ namespace RaidReplay
         }
         // The map uses deferred materials. Unity's built-in vertex fog alone
         // misses those surfaces. EFT ships the distance pass of GlobalFog.
-        void PrepareHitFog()
+        void PrepareDepthFog()
         {
             if (fogChecked) return;
             fogChecked = true;
@@ -158,7 +158,7 @@ namespace RaidReplay
 
         public void RenderHit(float fogStart, float fogEnd)
         {
-            try { PrepareHitFog(); }
+            try { PrepareDepthFog(); }
             catch (Exception ex) { Plugin.Log.LogWarning("Туман по глубине кадра недоступен", ex); }
             bool fog = RenderSettings.fog;
             var color = RenderSettings.fogColor;
@@ -195,13 +195,28 @@ namespace RaidReplay
                 RenderSettings.fogEndDistance = end;
             }
         }
-        public void Render(int vision,bool inspect,bool tactical,bool hit=false)
+        void FinishLines()
         {
             if(!linesDisabled)
             {
                 try { for(int i=lineCount;i<lines.Count;i++) lines[i].enabled=false; }
                 catch(Exception ex) { DisableLines(ex); }
             }
+        }
+        public void Render(int vision,bool inspect,bool tactical,bool hit=false)
+        {
+            if (RaidView && tactical && stack!=null)
+            {
+                CloseRaidRenderer();
+                Camera.ResetProjectionMatrix();
+                Camera.ResetAspect();
+                Camera.allowHDR=false;
+                Camera.clearFlags=CameraClearFlags.SolidColor;
+                Camera.nearClipPlane=.035f;
+                Camera.farClipPlane=3500;
+            }
+            key.enabled=fill.enabled=true;
+            FinishLines();
             if(target==null || target.width!=Screen.width || target.height!=Screen.height)
             {
                 ClearTarget();
@@ -217,6 +232,10 @@ namespace RaidReplay
             Camera.renderingPath=(tactical && vision!=2) || inspect ? RenderingPath.Forward : RenderingPath.DeferredShading;
             Camera.depthTextureMode=vision==2 || hitFog!=null ? DepthTextureMode.Depth : DepthTextureMode.None;
             optics.Set(vision);
+            RenderCamera(vision,tactical,!inspect && !hit ? boost : 1);
+        }
+        void RenderCamera(int vision,bool tactical,float boost=1)
+        {
             float oldNight=Shader.GetGlobalFloat("_NightVisionOn");
             float oldThermal=Shader.GetGlobalFloat("_ThermalVisionOn");
             float oldBias=QualitySettings.lodBias;
@@ -225,7 +244,7 @@ namespace RaidReplay
             try
             {
                 // The map's baked bounce light does not come with the scenes, which leaves shadows black.
-                if(!inspect && !hit && boost>1)
+                if(boost>1)
                 {
                     RenderSettings.ambientMode=AmbientMode.Flat;
                     RenderSettings.ambientLight=new Color(.42f,.45f,.5f)*(boost-.7f);
@@ -244,14 +263,13 @@ namespace RaidReplay
                 RenderSettings.ambientLight=ambient;
             }
         }
-        public void Draw(int vision, SwipeBlur blur = default)
+        public void Draw(int vision)
         {
             if(!target) return;
             var old=GUI.color;
             GUI.color=Color.white;
             var area = new Rect(0,0,Screen.width,Screen.height);
             GUI.DrawTexture(area,target,ScaleMode.StretchToFill,false);
-            ReplayUI.BlurImage(area, target, ScaleMode.StretchToFill, blur);
             GUI.color=old;
         }
         void ClearTarget()
@@ -261,6 +279,7 @@ namespace RaidReplay
         }
         public void Dispose()
         {
+            ReleaseRaidRenderer();
             if (hitFog != null)
             {
                 if (Camera) Camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects,hitFog);

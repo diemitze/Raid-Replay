@@ -75,7 +75,8 @@ namespace RaidReplay
                 {
                     Sound=effects?.Snapshot(from-2),
                     Models=visuals?.Snapshot(),
-                    Doors=doors?.Snapshot()
+                    Doors=doors?.Snapshot(),
+                    Lighting=lighting?.Snapshot()
                 };
                 Log.LogInfo($"Clip snapshot | {timer.Elapsed.TotalMilliseconds:0.0} ms on the game thread");
                 var library=recording;
@@ -115,6 +116,7 @@ namespace RaidReplay
                 effects=null;
                 sound?.Cancel();
                 doors=null;
+                lighting=null;
                 var saved=tape;
                 tape=null;
                 clipRaid=null;

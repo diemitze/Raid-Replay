@@ -54,12 +54,14 @@ namespace RaidReplay
             return true;
         }
 
-        double? revealStart;
-        bool revealed;
 
         public void Draw()
         {
+            // Fallback for menus with no automatic camera. Never render on Layout.
+            if(Event.current.type==EventType.Repaint)renderGate?.Flush();
             // Use one root-space position for this event, before IMGUI pushes the roster clip.
+            if (Event.current.type != EventType.Repaint &&
+                (exitRequested || started && !screenFade.Clear)) return;
             pointer = Event.current.mousePosition / Scale;
             var matrix = GUI.matrix;
             var color = GUI.color;
@@ -74,7 +76,8 @@ namespace RaidReplay
                 else Picture(new Rect(0, 0, W, H), Background, Color.white);
                 if (leaving != null)
                 {
-                    Text(new Rect(15, H/2 - 30, W - 30, 60), map.Progress, 24, Sand, TextAnchor.MiddleCenter);
+                    if (showUnload)
+                        Text(new Rect(15, H/2 - 30, W - 30, 60), unloadStatus, 24, Sand, TextAnchor.MiddleCenter);
                     return;
                 }
                 if (viewSettings)
@@ -104,7 +107,7 @@ namespace RaidReplay
                 {
                     Box(new Rect(24, 11, W - 48, 62), Surface.Header);
                     Text(new Rect(45, 11, W - 310, 62), ItemText.Name(gear.Template, gear.Name, false), 23, White, TextAnchor.MiddleLeft, true);
-                    if (Button(new Rect(W - 224, 21, 187, 42), Glyph.Archive, Language.Pick("В архив    Esc", "Archive    Esc"))) Done = true;
+                    if (Button(new Rect(W - 224, 21, 187, 42), Glyph.Archive, Language.Pick("В архив    Esc", "Archive    Esc"))) Leave();
                     Box(new Rect(24, H - 82, W - 48, 65), Surface.Header);
                     Text(new Rect(45, H - 82, W - 90, 65), Language.Pick("Мышь с зажатой кнопкой   —   вращать      /      Колесо   —   масштаб      /      ", "Drag to rotate      /      Scroll to zoom      /      ") + Language.Details(gear.Details), 17, White);
                     return;
@@ -120,14 +123,7 @@ namespace RaidReplay
             }
             finally
             {
-                if (!revealed && Event.current.type == EventType.Repaint)
-                {
-                    double now = Time.unscaledTimeAsDouble;
-                    revealStart ??= now;
-                    float alpha = 1 - TabTransition.Fade(now - revealStart.Value);
-                    if (alpha > 0) ArchiveUI.Black(alpha);
-                    else revealed = true;
-                }
+                ArchiveUI.DrawScreenFade(ref screenFade);
                 GUI.matrix = matrix;
                 GUI.color = color;
                 GUI.contentColor = content;
@@ -393,7 +389,7 @@ namespace RaidReplay
             RowText(Language.Pick("ЛКМ по бойцу", "Click player"),Language.Pick("Подлететь, повторно — вид от лица, ещё раз — выйти", "Fly to player, click again for first person, again to exit"));
             RowText(Language.Pick("Стрелки вверх и вниз", "Up / down arrows"),Language.Pick("Предыдущий или следующий живой игрок", "Previous or next living player"));
             RowText("L   /   M",Language.Pick("Зрение, ПНВ, тепловизор   /   звук вкл. и выкл.", "Normal, night and thermal vision   /   toggle sound"));
-            RowText("G   /   [ ]",Language.Pick("Траектории гранат   /   яркость", "Grenade paths   /   brightness"));
+            RowText("G   /   [ ]",Language.Pick("Траектории гранат   /   яркость тактики", "Grenade paths   /   tactical brightness"));
             RowText("Tab",Language.Pick("Тактика, траектории выстрелов и линии взгляда", "Tactical view, shot paths and sight lines"));
             RowText(Language.Pick("Пробел   /   − +", "Space   /   − +"),Language.Pick("Пауза   /   изменить скорость", "Pause   /   change speed"));
             RowText(Language.Pick("Стрелки влево и вправо", "Left / right arrows"),Language.Pick("Перемотка на пять секунд", "Seek five seconds back or forward"));

@@ -43,7 +43,7 @@ namespace RaidReplay
             LongKey=Clips("Long clip key",KeyCode.F9,"Save the last seconds (long).");
             RecordKey=Clips("Record key",KeyCode.F10,"Start and stop recording a clip.");
             Trajectories=file.Bind("Replay","Grenade trajectories",true,"Draw grenade paths in the replay. G toggles.");
-            Brightness=file.Bind("Replay","Brightness percent",140,new ConfigDescription("Replay map light. [ and ] change it while watching.",new AcceptableValueRange<int>(100,250)));
+            Brightness=file.Bind("Replay","Brightness percent",140,new ConfigDescription("Tactical view light. [ and ] change it while watching.",new AcceptableValueRange<int>(100,250)));
         }
     }
 }

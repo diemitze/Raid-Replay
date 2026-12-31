@@ -18,7 +18,7 @@ namespace RaidReplay
         public string Shooter, AmmoId, Ammo;
         public int BaseDamage = -1, Penetration = -1;
         public Vector3? Point, Direction;
-        public Pose Pose;
+        public Pose Pose, ShooterPose;
         public float[] Loss;
         public bool Lethal;
         internal HitRecord Copy() => (HitRecord)MemberwiseClone();
@@ -72,6 +72,38 @@ namespace RaidReplay
         public HitTape(int local) => this.local = local;
         public bool IsIncoming(HitRecord hit) => hit.Victim == local;
 
+        // A remote player's HP changes later, on their machine. Never infer HP
+        // loss from predicted damage or from the next replicated health update.
+        public int FikaCount { get; private set; }
+        readonly Dictionary<int, HitRecord> lastFikaHit = new();
+
+        public static bool Accept(bool fromFika, bool observed, bool localVictim, bool localShooter)
+        {
+            if (localVictim) return !fromFika;
+            // Only one source per victim. Do not merge pellets by time or position.
+            return localShooter && observed == fromFika;
+        }
+
+        public bool Append(HitRecord hit, bool fromFika)
+        {
+            if (Events.Count >= Limit) return false;
+            if (fromFika)
+            {
+                hit.ShooterActor = local;
+                lastFikaHit[hit.Victim] = hit;
+                FikaCount++;
+            }
+            Events.Add(hit);
+            return true;
+        }
+
+        public void ConfirmFikaKill(int victim, int part, Vector3? point)
+        {
+            if (!lastFikaHit.Remove(victim, out var hit) || hit.Part != part ||
+                hit.Point is not Vector3 p || point is not Vector3 q) return;
+            if (p.x == q.x && p.y == q.y && p.z == q.z) hit.Lethal = true;
+        }
+
         public static int ShooterIndex(RaidInfo raid, HitRecord hit)
         {
             if (hit.Victim != raid.LocalActor) return raid.LocalActor;
@@ -106,7 +138,7 @@ namespace RaidReplay
         public void Save(string directory)
         {
             using var w = new BinaryWriter(File.Open(Path.Combine(directory, FileName), FileMode.CreateNew));
-            w.Write(0x32485252); // RRH2 adds the shooter index to each event.
+            w.Write(0x33485252); // RRH3 can keep both precise rigs at the hit instant.
             w.Write(Codec.Count(Events.Count, Limit));
             foreach (var hit in Events)
             {
@@ -130,7 +162,11 @@ namespace RaidReplay
                 if (hit.Direction.HasValue) Codec.Put(w, hit.Direction.Value);
                 w.Write(hit.Pose != null);
                 if (hit.Pose != null)
-                    Codec.Encode(w, new Frame { Time = hit.Time, Poses = { hit.Pose } });
+                {
+                    var frame=new Frame { Time = hit.Time, Poses = { hit.Pose } };
+                    if(hit.ShooterPose!=null)frame.Poses.Add(hit.ShooterPose);
+                    Codec.Encode(w,frame);
+                }
             }
         }
 
@@ -142,7 +178,7 @@ namespace RaidReplay
                 throw new InvalidDataException(FileName);
             using var r = new BinaryReader(file.OpenRead());
             int version = r.ReadInt32();
-            if (version != Signature && version != 0x32485252) throw new InvalidDataException(FileName);
+            if (version is not (Signature or 0x32485252 or 0x33485252)) throw new InvalidDataException(FileName);
             var tape = new HitTape(raid.LocalActor);
             int count = Codec.Count(r.ReadInt32(), Limit);
             for (int n = 0; n < count; n++)
@@ -172,11 +208,19 @@ namespace RaidReplay
                 if (r.ReadBoolean())
                 {
                     var frame = Codec.Decode(r);
-                    if (frame.Time != hit.Time || frame.Poses.Count != 1) throw new InvalidDataException(FileName);
+                    if (frame.Time != hit.Time || (frame.Poses.Count!=1 && !(version==0x33485252 && frame.Poses.Count==2)))
+                        throw new InvalidDataException(FileName);
                     var p = frame.Poses[0];
                     if (p.Actor != hit.Victim || p.ModelId is < 0 or > 4100 || p.BonePositions.Length < 29)
                         throw new InvalidDataException(FileName);
                     hit.Pose = p;
+                    if(frame.Poses.Count==2)
+                    {
+                        var other=frame.Poses[1];
+                        if(other.Actor!=ShooterIndex(raid,hit) || other.Actor==p.Actor || other.ModelId is <0 or >4100 ||
+                            other.BonePositions.Length<29)throw new InvalidDataException(FileName);
+                        hit.ShooterPose=other;
+                    }
                 }
                 tape.Events.Add(hit);
             }

@@ -96,7 +96,7 @@ namespace RaidReplay
             return true;
         }
 
-        internal static List<int> Plan(ScenesPreset preset)
+        internal static List<int> Plan(ScenesPreset preset,bool raidView)
         {
             var byPath=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
             for(int i=0;i<SceneManager.sceneCountInBuildSettings;i++) byPath[SceneUtility.GetScenePathByBuildIndex(i)]=i;
@@ -108,6 +108,11 @@ namespace RaidReplay
                 foreach(var k in p.ScenesResourceKeys)
                 {
                     string path=k.ToAssetName();
+                    if(raidView && byPath.TryGetValue(path,out var env) && SceneIsolation.FilmEnvironment(env))
+                    {
+                        if(!order.Contains(env))order.Add(env);
+                        continue;
+                    }
                     if(k.onlyOffline && !CylindersOnly(path))continue;
                     if(!IsVisual(path))continue;
                     if(!byPath.TryGetValue(path,out var index))throw new InvalidDataException(Language.Pick("Сцена отсутствует в клиенте: ", "Scene missing from client: ")+path);
@@ -147,6 +152,8 @@ namespace RaidReplay
         float hitRange;
         readonly List<int> omitted = new();
         readonly List<(Renderer renderer, Vector3 min, Vector3 max, bool visible)> localMeshes = new();
+        internal readonly List<HitFraming.Box> Obstacles = new();
+        internal HitSight Sight { get; private set; }
         bool boundsReady;
         public bool Covers(Vector3 center, float range)
         {
@@ -158,7 +165,9 @@ namespace RaidReplay
         {
             hitCenter = center;
             hitRange = range;
+            Obstacles.Clear();
             int drawn = 0;
+            float obstacleRange = Math.Max(12,range-20);
             for (int i=0; i<localMeshes.Count; i++)
             {
                 var (renderer, min, max, wasVisible) = localMeshes[i];
@@ -178,8 +187,14 @@ namespace RaidReplay
                 float x = Math.Max(0, Math.Max(min.x-center.x, center.x-max.x));
                 float y = Math.Max(0, Math.Max(min.y-center.y, center.y-max.y));
                 float z = Math.Max(0, Math.Max(min.z-center.z, center.z-max.z));
-                bool visible = x*x+y*y+z*z <= range*range;
+                float d2=x*x+y*y+z*z;
+                bool visible = d2 <= range*range;
                 if (visible) drawn++;
+                // Large combined meshes often enclose entire rooms. Keep local
+                // objects and flat walls/floors, skipping small clutter.
+                if (visible && size2>.6f && (size2<256 || Math.Min(w,Math.Min(h,l))<.5f)
+                    && (h>.35f || w*l>2) && d2<=obstacleRange*obstacleRange)
+                    Obstacles.Add(new HitFraming.Box(min,max));
                 if (visible == wasVisible || !renderer) continue;
                 renderer.enabled = visible;
                 localMeshes[i] = (renderer, min, max, visible);
@@ -208,16 +223,19 @@ namespace RaidReplay
             layer=world.Layer;detail=world.DetailLayer;
             hitCenter=focus;
             hitRange=range;
-            opening=Open(info);
+            Sight=focus.HasValue ? new HitSight() : null;
+            opening=Open(info,world);
             return opening;
         }
-        async Task Open(RaidInfo info)
+        async Task Open(RaidInfo info,WorldGraphics world)
         {
+            raidEnvironment=world.RaidView;
+            labLights=raidEnvironment && LabLights.Supports(info.Map) ? new LabLights() : null;
             var timer=System.Diagnostics.Stopwatch.StartNew();
             Progress=Language.Pick("Чтение набора сцен EFT", "Reading EFT scene list");
             var preset=await Resolve(Preset(info.Map));
             if(stopping)return;
-            var order=Plan(preset);
+            var order=Plan(preset,world.RaidView);
             if (hitCenter is Vector3 center)
             {
                 foreach (int id in order) if (!HitCells.Near(id, center, hitRange)) omitted.Add(id);
@@ -256,6 +274,7 @@ namespace RaidReplay
             }
             if(stopping)return;
             foreach(var terrain in terrains)ShowGround(terrain);
+            if(world.RaidView) world.SetRaidEnvironment(environment,labLights);
             if(geometry.Count==0 && terrains.Count==0)throw new InvalidDataException(Language.Pick("В локации не найдены модели.", "No models found on this map."));
             Progress=Language.Pick("Загрузка бойцов", "Loading characters");
             Plugin.Log.LogInfo($"Загружена локация EFT • {ReplayLog.Map(info.Map)} • сцен {scenes.Count}, объектов {geometry.Count}, ландшафтов {terrains.Count}, света {lights.Count} • {timer.Elapsed.TotalSeconds:0.00} с");
@@ -315,6 +334,9 @@ namespace RaidReplay
             if(meshes+lods+lamps>0)
                 Plugin.Log.Game.LogInfo($"Развязка • {scene.name} • восстановлено моделей {meshes}, групп LOD {lods}, света {lamps}");
         }
+        RenderStackController environment;
+        LabLights labLights;
+        bool raidEnvironment, lightWarning;
         Action<Scene,LoadSceneMode> onScene;
         void OnScene(Scene scene,LoadSceneMode mode)
         {
@@ -324,6 +346,9 @@ namespace RaidReplay
             {
                 scene.GetRootGameObjects(roots);
                 bool cylindersOnly=CylindersOnly(scene.path);
+                bool settingsOnly=SceneIsolation.FilmEnvironment(scene.buildIndex);
+                bool collectLights=labLights!=null && scene.path.Equals(
+                    "Assets/Content/Locations/Laboratory/Laboratory_LIGHT.unity",StringComparison.OrdinalIgnoreCase);
                 if(scene.path.StartsWith("Assets/Content/Locations/Shopping_Mall/",StringComparison.OrdinalIgnoreCase))
                     ShowMall(scene);
                 foreach(var root in roots)
@@ -335,13 +360,36 @@ namespace RaidReplay
                     foreach(var b in behaviours)
                     {
                         if(!b)continue;
+                        if(collectLights)labLights.Collect(b);
+                        if(settingsOnly && b.TryCast<RenderStackController>() is { } controller)
+                            environment=controller;
+                        // FeatureSet collects active RenderStack objects from
+                        // the scene. Their automatic lifecycle stays gated.
+                        if(raidEnvironment && b.TryCast<RenderStackStructure.Core.RenderStackObject>() != null)
+                        {
+                            if(b.isActiveAndEnabled)
+                            {
+                                try
+                                {
+                                    b.TryCast<RenderStackStructure.Features.CustomLights.AreaLight>()?.InitIfNeeded();
+                                    b.TryCast<RenderStackStructure.Features.CustomLights.TubeLight>()?.InitIfNeeded();
+                                }
+                                catch(Exception ex)
+                                {
+                                    b.enabled=false;
+                                    if(!lightWarning)Plugin.Log.LogWarning("Источник света EFT недоступен",ex);
+                                    lightWarning=true;
+                                }
+                            }
+                            continue;
+                        }
                         if(cylindersOnly)
                         {
                             if(b.TryCast<AudioSource>() is { } source){source.Stop();source.playOnAwake=false;}
                             if(b.enabled)b.enabled=false;
                             continue;
                         }
-                        if(b.TryCast<EFT.Interactive.Door>() is { } door)
+                        if(!settingsOnly && b.TryCast<EFT.Interactive.Door>() is { } door)
                         {
                             var key=DoorTape.Id(door);
                             if(key!=null)Doors[key]=door.transform;
@@ -373,11 +421,16 @@ namespace RaidReplay
                     root.GetComponentsInChildren(true,bodies);
                     foreach(var body in bodies) if(body){body.detectCollisions=false;body.isKinematic=true;}
                     root.GetComponentsInChildren(true,colliders);
-                    foreach(var c in colliders)if(c && c.enabled)c.enabled=false;
+                    foreach(var c in colliders)if(c && c.enabled)
+                    {
+                        if(!cylindersOnly) Sight?.Remember(c);
+                        c.enabled=false;
+                    }
                     root.GetComponentsInChildren(true,renderers);
                     foreach(var r in renderers)
                     {
                         if(!r)continue;
+                        if(settingsOnly) { r.enabled=false; continue; }
                         if(cylindersOnly)
                         {
                             if(Cylinders.Add(r))r.gameObject.layer=layer;
@@ -486,10 +539,15 @@ namespace RaidReplay
                     Plugin.Log.LogInfo($"Завершена выгрузка • сцен {scenes.Count}");
                 }
                 scenes.Clear(); lights.Clear(); terrains.Clear();geometry.Clear();oldMaterials.Clear();plain.Clear();
+                environment=null;
+                labLights=null;
                 terrainErrors.Clear();terrainDetails.Clear();
                 Doors.Clear();
                 omitted.Clear();
                 localMeshes.Clear();
+                Obstacles.Clear();
+                Sight?.Clear();
+                Sight=null;
                 boundsReady=false;
                 hitCenter=null;
                 Cylinders.Clear();

@@ -9,67 +9,75 @@ namespace RaidReplay
         Page VisiblePage => settingsOpen ? Page.Settings : page;
         Page? pendingPage;
         Action pendingWatch;
-        bool blackShown;
-        double fadeStart;
-        int slideX;
-        bool Switching => pendingPage.HasValue || pendingWatch != null;
+        ScreenFade screenFade;
+        int slideX, slideWidth;
+        int PreviousX => tabs.OutgoingX(slideX, slideWidth);
+        bool Switching => pendingPage.HasValue || pendingWatch != null || !screenFade.Clear;
 
         void CancelTransitions()
         {
             pendingPage = null;
             pendingWatch = null;
-            blackShown = false;
+            screenFade = default;
             tabs = default;
             slideX = 0;
         }
 
         void SwitchTo(Page next)
         {
-            if (!Switching && VisiblePage != next) pendingPage = next;
+            if (pendingWatch == null) pendingPage = VisiblePage == next ? null : next;
         }
 
-        void ReleasePage(Page old)
+        void FinishSlide()
         {
-            switch (old)
+            // Keep at most one raid's detached portrait and gear while browsing.
+            // Selection, playback and archive close dispose both. The hit scene
+            // needs the portrait's layer to itself before its first Update.
+            if (tabs.Previous == Page.Hits) CloseHits();
+            if (VisiblePage == Page.Hits)
             {
-                case Page.History: portrait.Dispose(); break;
-                case Page.Gear: character.Dispose(); break;
-                case Page.Hits: CloseHits(); break;
+                portrait.Freeze();
+                character.Dispose();
             }
+            else if (tabs.Previous == Page.Gear) character.Hide();
         }
 
         void BeginSlide(Page next)
         {
             var from = VisiblePage;
             bool reverse = tabs.Active && tabs.Previous == next;
-            if (tabs.Active && !reverse) ReleasePage(tabs.Previous);
             if (from == Page.Gear) character.CloseWindows();
             settingsOpen = next == Page.Settings;
+            if (settingsOpen && archiveBytes?.IsCompleted != false) MeasureArchive();
             if (!settingsOpen) page = next;
             tabs.Start(from, next, Time.unscaledTimeAsDouble);
             if (!reverse && !settingsOpen) ShowPage(selected);
-            if (!tabs.Active) ReleasePage(from);
+            if (!tabs.Active) FinishSlide();
         }
 
         void UpdateSlide()
         {
-            if (pendingPage is Page next)
+            if (!tabs.Active && !pendingPage.HasValue) return;
+            if (pendingPage is Page next && tabs.CanStart(next))
             {
                 pendingPage = null;
                 Try(() => BeginSlide(next));
             }
-            else if (tabs.Active)
+            else
             {
                 tabs.Advance(Time.unscaledTimeAsDouble);
-                if (!tabs.Active) ReleasePage(tabs.Previous);
+                if (!tabs.Active) FinishSlide();
             }
-            else return;
 
-            slideX = Mathf.RoundToInt(Screen.width * tabs.Offset);
+            // During Archive <-> Gear the divider, details and footer stay fixed.
+            slideWidth = tabs.SharedDetails
+                ? Mathf.RoundToInt(Pixels(ArchiveBounds()).x + Pixels(CharacterRect(ArchiveBounds())).width + 8 * Scale)
+                : Screen.width;
+            slideX = tabs.IncomingX(slideWidth);
             // The native inventory canvas is painted before OnGUI.
             if (VisiblePage == Page.Gear || (tabs.Active && tabs.Previous == Page.Gear))
             {
-                int x = VisiblePage == Page.Gear ? slideX : tabs.OutgoingX(slideX, Screen.width);
+                int x = VisiblePage == Page.Gear ? slideX : PreviousX;
                 var bounds = ArchiveBounds();
                 origin = Pixels(bounds).position + Vector2.right * x;
                 PlaceCharacter(CharacterRect(bounds));
@@ -80,13 +88,13 @@ namespace RaidReplay
         {
             if (Switching) return;
             pendingWatch = () => play(raid, kill);
-            fadeStart = Time.unscaledTimeAsDouble;
+            screenFade.Cover();
         }
 
         bool AdvanceTransition()
         {
             UpdateSlide();
-            if (!blackShown) return false;
+            if (!screenFade.Covered || pendingWatch == null) return false;
             // Only playback waits under a black overlay. Tab navigation never enters this path.
             if (hitView.Closing) return true;
             if (hitView.Busy)
@@ -100,12 +108,11 @@ namespace RaidReplay
             return true;
         }
 
-        void DrawWatchFade()
+        internal static void DrawScreenFade(ref ScreenFade fade)
         {
-            if (pendingWatch == null || Event.current.type != EventType.Repaint) return;
-            float alpha = TabTransition.Fade(Time.unscaledTimeAsDouble - fadeStart);
-            Black(alpha);
-            blackShown = alpha >= 1;
+            if (fade.Clear || Event.current.type != EventType.Repaint) return;
+            float alpha = fade.Paint(Time.unscaledTimeAsDouble);
+            if (alpha > 0) Black(alpha);
         }
 
         internal static void Black(float alpha)

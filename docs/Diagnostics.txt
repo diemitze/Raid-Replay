@@ -1,35 +1,11 @@
-Raid Replay 1.1.0  |  SPT 5.0.1  |  EFT 1.3.5.1.48982
-
-КАК СООБЩИТЬ ОБ ОШИБКЕ
-
-1. Если заметили проблему в повторе, нажмите F1 и выберите
-   «Настройки» → «Показать отчёт». Мод отметит в файле время повтора
-   и режим камеры. Отчёт также доступен в настройках архива.
-2. Откроется Проводник. Приложите к сообщению выделенный файл
-   BepInEx\RaidReplay\RaidReplay-report.txt.
-3. Напишите, что нажали, чего ожидали и что увидели или услышали.
-   Для ошибки изображения полезен снимок экрана без личных данных.
-
-Если игра закрылась, сохраните отчёт до перезапуска. После одного
-перезапуска нужный файл называется RaidReplay-previous.txt и лежит
-в той же папке. Следующий запуск заменит его.
-
-Если файла нет или его время не совпадает с запуском, проверьте
-BepInEx\LogOutput.log. Для сообщения об ошибке достаточно строк
-с Raid Replay или RaidReplay. Уберите личные данные перед отправкой.
-
-Отчёт хранится на компьютере. Мод ничего не отправляет. В файле
-есть версии программ, время UTC, карта, настройки записи, счётчики
-событий, этапы загрузки и сведения об ошибках. Максимальный размер
-каждого отчёта составляет 256 КиБ. Папку Raids, профиль и полный
-журнал игры прикладывать не нужно.
-
+Raid Replay 2.0.0  |  SPT 5.0.1  |  EFT 1.3.5.1.48982
 
 HOW TO REPORT A PROBLEM
 
 1. During playback, press F1 and select Settings → Show report.
    This marks the replay time and camera mode in the file.
    You can also open the report from the archive settings.
+
 2. Attach the file selected in File Explorer to your message.
    BepInEx\RaidReplay\RaidReplay-report.txt
 3. Describe what you did, what you expected and what you saw or heard.

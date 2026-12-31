@@ -11,7 +11,7 @@ namespace RaidReplay
         public readonly RaidInfo Info;
         public SoundTape Sound;
         public byte[] Models;
-        public Action<string,float,float> Doors;
+        public Action<string,float,float> Doors, Lighting;
         readonly float to;
 
         public Clip(RaidInfo raid,float from,float to,string result)
@@ -19,14 +19,14 @@ namespace RaidReplay
             this.to=to;
             Info=new RaidInfo
             {
-                Map=raid.Map,MapKey=raid.MapKey,Result=result,Hz=raid.Hz,LocalActor=raid.LocalActor,
+                Version=raid.Version,Map=raid.Map,MapKey=raid.MapKey,Result=result,Hz=raid.Hz,LocalActor=raid.LocalActor,
                 Weight=raid.Weight,Health=raid.Health,Hydration=raid.Hydration,Energy=raid.Energy,
                 Actors=new List<Actor>(raid.Actors),Equipment=raid.Equipment,EquipmentSnapshot=raid.EquipmentSnapshot,
                 HandProps=new Dictionary<int,string>(raid.HandProps)
             };
             foreach(var kill in raid.Kills) Info.Kills.Add(kill.Copy());
             // The first chunk can start a little before the asked time.
-            foreach(var shot in raid.Shots) if(shot.Time>=from-2) Info.Shots.Add(new Shot{Actor=shot.Actor,Time=shot.Time,Points=shot.Points});
+            foreach(var shot in raid.Shots) if(shot.Time>=from-2) Info.Shots.Add(shot.Copy());
             foreach(var f in raid.Grenades.Flights)
             {
                 var copy=new Flight{Bundle=f.Bundle,Effect=f.Effect,Kind=f.Kind,Detonated=f.Detonated,EmissionSeconds=f.EmissionSeconds};
@@ -49,7 +49,7 @@ namespace RaidReplay
             Info.Kills.RemoveAll(k=>Outside(k.Time));
             foreach(var kill in Info.Kills) kill.Time-=from;
             Info.Shots.RemoveAll(s=>Outside(s.Time));
-            foreach(var shot in Info.Shots) shot.Time-=from;
+            foreach(var shot in Info.Shots) { shot.Time-=from; shot.ImpactTime-=from; }
             Info.Shots.Sort((a,b)=>a.Time.CompareTo(b.Time));
             if(Info.Hits!=null)
             {
@@ -103,6 +103,7 @@ namespace RaidReplay
                 Info.Grenades.Save(dir);
                 Info.Hits?.Save(dir);
                 Doors?.Invoke(dir,from,to);
+                Lighting?.Invoke(dir,from,to);
                 Info.Ended=DateTime.Now;
                 Library.Commit(dir,Info);
             }

@@ -90,6 +90,7 @@ assert(excludes.has('loot'));
 const cylinders=new Set([...data.split('bool CylindersOnly(string path) =>')[1].split(';')[0].matchAll(/"([^"]+\.unity)"/g)].map(m=>m[1]));
 assert.deepEqual([...cylinders].map(p=>scenes.indexOf(p)),[115,758]);
 const used=new Set();
+const graphics=new Set();
 for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g)){
     const bytes=read('StreamingAssets/Windows/maps/'+bundle+'.bundle').toString('latin1');
     assert(bytes.toLowerCase().includes(name.toLowerCase()+'.scenespreset'),bundle+' / '+name);
@@ -97,6 +98,14 @@ for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g))
     assert(paths.size>0,bundle);
     let count=0;
     for(const file of paths){
+        if (/_scripts\.unity$/i.test(file)) {
+            const id=scenes.indexOf(file);
+            assert(id>=0,file);
+            const meta=metadata('level'+id);
+            for(let j=0;j<meta.scripts;j++)
+                if(scripts.get(meta.b.readBigInt64LE(meta.refs+j*12+4))?.[0]==='RenderStackController')
+                    graphics.add(id);
+        }
         if(!cylinders.has(file) && path.basename(file,'.unity').toLowerCase().split('_').some(v=>excludes.has(v)))continue;
         const index=scenes.indexOf(file);
         assert(index>=0,file);
@@ -107,6 +116,46 @@ for(const [,bundle,name] of data.matchAll(/return Key\("([^"]+)","([^"]+)"\)/g))
 }
 const components=new Map(),unresolved=new Set(),perScene=new Map();
 if(process.argv.includes('--cells')) require('./HitCells.cjs')(root, metadata, used);
+assert(graphics.has(525) && graphics.has(540));
+// An ordinary replay and a film both need a real EFT profile. Follow the
+// serialized reference in every supported environment. Read only the
+// referenced object from potentially large shared asset files.
+const verified = new Map();
+for (const index of graphics) {
+    const meta=metadata('level'+index,true);
+    let found=false;
+    for(let i=0;i<meta.objects;i++){
+        const p=meta.start+24*i;
+        if(meta.types[meta.b.readInt32LE(p+20)]!==114)continue;
+        const offset=meta.b.readUInt32BE(36)+Number(meta.b.readBigInt64LE(p+8));
+        if(scripts.get(meta.b.readBigInt64LE(offset+20))?.[0]!=='RenderStackController')continue;
+        const file=meta.externals[meta.b.readInt32LE(offset+32)];
+        assert(file && path.basename(file)===file,'Invalid profile file for '+index);
+        if(index===525 || index===540)assert.equal(file,'sharedassets525.assets');
+        const asset=metadata(file);
+        const id=meta.b.readBigInt64LE(offset+36);
+        for(let j=0;j<asset.objects;j++){
+            const q=asset.start+j*24;
+            if(asset.b.readBigInt64LE(q)!==id)continue;
+            const loc=asset.b.readUInt32BE(36)+Number(asset.b.readBigInt64LE(q+8));
+            const data=Buffer.alloc(Math.min(asset.b.readUInt32LE(q+16),512));
+            const fd=fs.openSync(path.join(root,file),'r');
+            try {assert.equal(fs.readSync(fd,data,0,data.length,loc),data.length);}
+            finally {fs.closeSync(fd);}
+            assert.equal(scripts.get(data.readBigInt64LE(20))[0],'RenderStackStructure.Data.Profile');
+            const size=data.readUInt32LE(28);
+            assert(size>0 && size<=data.length-32);
+            const profile=data.toString('utf8',32,32+size);
+            if(index===525 || index===540)assert.equal(profile,'FactoryStaticSky');
+            verified.set(index,profile);
+            found=true;
+        }
+    }
+    assert(found,'Missing EFT render profile '+index);
+}
+console.log('PASS • FactoryStaticSky, day and night, '+verified.size+' environment scenes with EFT profiles');
+if(process.argv.includes('--profiles'))console.log([...verified]);
+for(const id of graphics) used.add(id);
 for(const index of used){
     const l=metadata('level'+index);
     perScene.set(index,new Set());
@@ -114,7 +163,12 @@ for(const index of used){
         const p=l.refs+12*i, file=l.externals[l.b.readInt32LE(p)], key=l.b.readBigInt64LE(p+4);
         if(!key) continue;
         if(file!=='globalgamemanagers.assets'||!scripts.has(key)) {unresolved.add(file+':'+key);continue;}
-        const [type,assembly]=scripts.get(key);
+        let [type,assembly]=scripts.get(key);
+        // EFT 48982 contains a stale editor script reference on Lighthouse.
+        // It has no player type. Keep both light renderers under their actual
+        // Il2CppInterop namespaces so their lifecycle remains isolated.
+        if(index===196 && type==='EFT.SinglePlayerApplication')continue;
+        if(/^Systems\.Effects\.(Area|Tube)LightRenderer$/.test(type))type='Il2Cpp'+type;
         components.set(type,assembly);
         perScene.get(index).add(type);
     }
@@ -126,6 +180,7 @@ const names=[...components.keys()].sort();
 assert(names.includes('LocationScene') && names.length>60 && names.length<=256);
 const output=['namespace RaidReplay','{','    // Generated by tests/Scenes.cjs for EFT 48982.',
     '    internal static partial class SceneIsolation','    {',
+    '        internal static bool FilmEnvironment(int index) => index is '+[...graphics].sort((a,b)=>a-b).join(' or ')+';',
     '        static readonly string[] Components =','        {',
     ...names.map(k=>'            '+JSON.stringify(k+', '+components.get(k))+','),
      '        };','        static readonly System.Collections.Generic.Dictionary<int,byte[]> SceneScripts = new()',

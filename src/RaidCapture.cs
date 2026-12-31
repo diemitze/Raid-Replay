@@ -16,7 +16,7 @@ namespace RaidReplay
         private readonly Harmony hooks = new Harmony("local.raidreplay.capture");
         private readonly Func<int> getHz;
         private readonly Action<RaidInfo> start, finish;
-        private readonly Action<Frame> sample;
+        private readonly Func<Frame,bool> sample;
         private readonly Action<int, Player> visual;
         private readonly Action<Pose> fillPose;
         private readonly Dictionary<string, Rig> actors = new Dictionary<string, Rig>();
@@ -39,7 +39,7 @@ namespace RaidReplay
         public bool Active => info != null;
         internal float Elapsed => (float)Math.Max(0, Time.timeAsDouble - startTime);
 
-        public RaidCapture(Func<int> getHz, Action<RaidInfo> start, Action<Frame> sample,
+        public RaidCapture(Func<int> getHz, Action<RaidInfo> start, Func<Frame,bool> sample,
             Action<RaidInfo> finish, Action<int, Player> visual, Action<int,PlayerBones> corpseRig, Action<Pose> fillPose)
         {
             this.getHz = getHz;
@@ -150,12 +150,17 @@ namespace RaidReplay
             }
             info = new RaidInfo
             {
+                Version = 2,
                 MapKey = key ?? "",
                 Map = key ?? "",
                 Hz = hz == 20 || hz == 60 ? hz : 30
             };
             info.LocalActor = Identify(me).Index;
-            if (hitsEnabled) info.Hits = new HitTape(info.LocalActor);
+            if (hitsEnabled)
+            {
+                info.Hits = new HitTape(info.LocalActor);
+                InstallFikaHits();
+            }
             try { CaptureGear(me.Profile.Inventory?.Equipment); }
             catch (Exception ex) { Report("снаряжение", ex); }
             try
@@ -258,6 +263,7 @@ namespace RaidReplay
                 world = null;
                 info = null;
                 ownId = null;
+                foreach(var rig in actors.Values)rig.Commands.Clear();
                 actors.Clear();
                 shared.Clear();
                 client.Clear();
@@ -333,7 +339,13 @@ namespace RaidReplay
             deaths.Clear();
             if (frame.Poses.Count == 0) return;
             info.Duration = now;
-            sample(frame);
+            if(sample(frame))return;
+            foreach(var pose in frame.Poses)
+            {
+                if(pose.Motion is not {Commands:true} motion || (motion.Triggers|motion.Resets)==0)continue;
+                foreach(var rig in actors.Values)
+                    if(rig.Index==pose.Actor)rig.Commands.Retry(motion);
+            }
         }
 
         private void CapturePlayer(Player player, Frame frame)
@@ -344,7 +356,7 @@ namespace RaidReplay
                 var rig = Identify(player);
                 if (rig.Dead || player.HealthController?.IsAlive == false) return;
                 if(modelBudget && RefreshModel(player, rig, frame.Time)) modelBudget=false;
-                frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor));
+                frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor, frame.Time));
             }
             catch (Exception ex) { Report("поза игрока", ex); }
         }
@@ -357,7 +369,22 @@ namespace RaidReplay
             try { refresh = rig.EquipmentChanged(player, time, refresh) || refresh; }
             catch (Exception ex) { Report("смена экипировки", ex); }
             if (!refresh) return false;
-            if (rig.Player != player) rig.Bind(player);
+            if (rig.Player != player)
+            {
+                rig.Bind(player);
+                bool bot=rig.Index!=info.LocalActor && player.IsAI;
+                string controller=null;
+                try
+                {
+                    var source=player.BodyAnimatorCommon;
+                    var original=player._createdRuntimeAnimatorController;
+                    if (!original) original=source?.runtimeAnimatorController;
+                    controller=original ? original.name : source?.name;
+                }
+                catch(Exception e) { Report("тип контроллера персонажа",e); }
+                info.Actors[rig.Index].Rig=CharacterControllers.Select(controller,bot);
+            }
+            if(hands!=rig.Hands || !GameThread.Same(held,rig.Held))rig.Commands.Clear();
             rig.Held = held;
             rig.Hands = hands;
             try { visual(rig.Index, player); }
@@ -372,12 +399,15 @@ namespace RaidReplay
             {
                 var rig = Identify(victim);
                 if (rig.Dead) return;
+                rig.Commands.Clear();
                 rig.Dead = true;
                 if (rig.Index == info.LocalActor) info.Result = Result(ExitStatus.Killed);
                 if (rig.Index != info.LocalActor && attacker?.ProfileId == ownId)
                 {
                     try { CaptureKill(victim, attacker, hit, part, info.Actors[rig.Index]); }
                     catch (Exception ex) { Report("сведения об убийстве", ex); }
+                    try { info.Hits?.ConfirmFikaKill(rig.Index, (int)part, hit?.HitPoint); }
+                    catch (Exception ex) { Report("смертельное попадание Fika", ex); }
                 }
                 if (victim.PlayerBones)
                 {
@@ -457,10 +487,35 @@ namespace RaidReplay
                 if (!(p.sqrMagnitude < 1e12f)) return;
                 points[i] = p;
             }
-            info.Shots.Add(new Shot
+            float now=Elapsed;
+            var shot=new Shot
             {
-                Actor = index, Time = Math.Max(0f, Elapsed - s.TimeSinceShot), Points = points
-            });
+                Actor=index, Time=Math.Max(0f,now-s.TimeSinceShot), Points=points,
+                Secondary=s.Parent!=null, Surface=ImpactKind.Miss
+            };
+            info.Shots.Add(shot);
+            if(!s.HasAchievedTarget)return;
+            var hit=s.HitPoint;
+            var normal=s.HitNormal;
+            if(!(hit.sqrMagnitude<1e12f && normal.sqrMagnitude is >.01f and <4f))return;
+            shot.ImpactTime=now;
+            shot.Impact=hit;
+            shot.Normal=normal;
+            var material=s.HittedBallisticCollider?.TypeOfMaterial ?? MaterialType.None;
+            shot.MaterialId=(int)material;
+            // Group retained for viewers from 2.4.0.
+            shot.Surface=material switch
+            {
+                MaterialType.MetalThin or MaterialType.MetalThick or MaterialType.MetalNoDecal or
+                MaterialType.Helmet or MaterialType.HelmetRicochet or MaterialType.BodyArmor or
+                MaterialType.Chainfence or MaterialType.Grate or MaterialType.GarbageMetal=>ImpactKind.Metal,
+                MaterialType.Glass or MaterialType.GlassShattered or MaterialType.GlassVisor=>ImpactKind.Glass,
+                MaterialType.WoodThin or MaterialType.WoodThick=>ImpactKind.Wood,
+                MaterialType.Water or MaterialType.WaterPuddle=>ImpactKind.Water,
+                MaterialType.Body=>ImpactKind.Body,
+                MaterialType.Concrete or MaterialType.Stone or MaterialType.Tile or MaterialType.Asphalt=>ImpactKind.Concrete,
+                _=>ImpactKind.Dust
+            };
         }
     }
 }

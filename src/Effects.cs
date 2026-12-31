@@ -188,7 +188,7 @@ namespace RaidReplay
         public void Cancel(){if(live==this)live=null;}
     }
 
-    internal sealed class ReplaySound : IDisposable
+    internal sealed partial class ReplaySound : IDisposable
     {
         sealed class Voice
         {
