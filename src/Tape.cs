@@ -636,8 +636,16 @@ namespace RaidReplay
                     stream.Position+=c.Size;
                 }
                 if(index.Count==0) throw new InvalidDataException(Language.Pick("В записи нет кадров.", "No frames in recording."));
+                // Early clip builds wrote packed Brotli tapes under the signature 2.0.0 uses for Deflate.
+                if(magic==Codec.MotionMagic && !Inflates(index[0])) packed=true;
             }
             catch { Dispose(); throw; }
+        }
+        bool Inflates(Entry c)
+        {
+            reader.BaseStream.Position=c.Offset;
+            try { Blocks.Decompress(reader.ReadBytes(c.Size),c.Raw,false); return true; }
+            catch(InvalidDataException) { return false; }
         }
         Frame[] Read(int i)=>DecodeChunk(i,false);
         Frame[] DecodeChunk(int i,bool deathsOnly)

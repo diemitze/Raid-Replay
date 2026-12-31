@@ -89,6 +89,13 @@ namespace RaidReplay
                 Check(end.Time==info.Duration,"Clip end");
             }
             Check(TapeReader.ReadDeaths(dir,CancellationToken.None).Bodies.Count==1,"Bodies in clip");
+            using(var file=File.OpenWrite(Path.Combine(dir,"frames.rr")))
+                file.Write(BitConverter.GetBytes(Codec.MotionMagic));
+            using(var reader=new TapeReader(dir))
+            {
+                reader.Seek(info.Duration,out var end,out _,out _);
+                Check(end.Time==info.Duration,"Early packed signature");
+            }
             lib.Delete(info);
         }
     }
