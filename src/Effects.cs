@@ -174,6 +174,17 @@ namespace RaidReplay
             tape.Save(folder);
             Plugin.Log.LogInfo($"Звуки • {tape.Cues.Count} событий • {tape.Effects.Count} записей в каталоге");
         }
+        public SoundTape Snapshot(float since)
+        {
+            var copy=new SoundTape();
+            foreach(var e in tape.Effects)
+                copy.Effects.Add(new Effect{Name=e.Name,Bundle=e.Bundle,Samples=e.Samples,Frequency=e.Frequency});
+            foreach(var pair in indices)
+                if(bundles.TryGetValue(pair.Key,out var key))copy.Effects[pair.Value].Bundle=key;
+            foreach(var cue in tape.Cues)
+                if(cue.Time+cue.Duration>since)copy.Cues.Add(cue.Copy());
+            return copy;
+        }
         public void Cancel(){if(live==this)live=null;}
     }
 

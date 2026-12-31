@@ -82,7 +82,7 @@ namespace RaidReplay
             var error = Math.Max(Math.Max(Math.Abs(a.x-b.x), Math.Abs(a.y-b.y)),
                 Math.Max(Math.Abs(a.z-b.z), Math.Abs(a.w-b.w)));
             maxQuaternionError = Math.Max(maxQuaternionError, error);
-            Check(error < .00004f, "Искажение поворота");
+            Check(error < .0002f, "Искажение поворота");
         }
 
         static void Same(Frame original, Frame read)
@@ -650,6 +650,7 @@ namespace RaidReplay
                     "Порядок рейдов по времени завершения");
                 CorruptionAndDeletion(root,lib,a);
                 Check(warnings.Count == 0, "Лишние предупреждения при чтении");
+                Clips(lib);
                 Benchmark(lib);
                 Console.WriteLine("PASS {0} checks. Max coordinate error {1:F4} mm, max quaternion component error {2:F7}",
                     checks,maxPositionError*1000,maxQuaternionError);

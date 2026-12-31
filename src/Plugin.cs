@@ -96,7 +96,8 @@ namespace RaidReplay
             archive.Close();
             recording=Storage();
             string folder=recording.Folder(info);
-            if(settings.AutoClean.Value)
+            bool clips=settings.ClipsOnly.Value;
+            if(settings.AutoClean.Value && !clips)
             {
                 try
                 {
@@ -105,8 +106,9 @@ namespace RaidReplay
                 }
                 catch(Exception e){Log.LogWarning("Автоочистка архива",e);}
             }
-            tape=new TapeWriter(folder);
-            visuals=new ModelCapture(folder,info);
+            if(clips) BeginClips(info);
+            else tape=new TapeWriter(folder);
+            visuals=new ModelCapture(clips ? staging : folder,info);
             if(soundEnabled) effects=new EffectCapture(()=>capture.Elapsed);
             try{doors=DoorTape.Capture();}
             catch(Exception e){Log.LogWarning("Двери", e);}
@@ -128,6 +130,7 @@ namespace RaidReplay
         void End(RaidInfo info)
         {
             Log.Note($"Recording finish | queued={tape?.Frames} dropped={dropped} t={info.Duration:F2}s");
+            if(clipRaid!=null){ EndClips(info); return; }
             var saved=tape;
             tape=null;
             var sound=effects;
@@ -186,6 +189,7 @@ namespace RaidReplay
             try
             {
                 capture.Update();
+                if(capture.Active) ClipKeys();
                 if(capture.Active || !archiveEnabled)return;
                 ReplayUI.ScalePercent=settings.Zoom.Value;
                 if (Time.unscaledTime >= languageCheck)
@@ -205,7 +209,9 @@ namespace RaidReplay
         }
         internal void OnGUI()
         {
-            if(!ready || shut || !archiveEnabled || capture.Active)return;
+            if(!ready || shut)return;
+            if(capture.Active){ DrawClipStatus(); return; }
+            if(!archiveEnabled)return;
             try
             {
                 if(viewer!=null)viewer.Draw();

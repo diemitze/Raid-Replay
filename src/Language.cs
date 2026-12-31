@@ -26,6 +26,7 @@ namespace RaidReplay
             {
                 case "ВЫЖИЛ": return "SURVIVED";
                 case "УБИТ": return "KILLED";
+                case "КЛИП": return "CLIP";
                 case "ПРОПАЛ БЕЗ ВЕСТИ": return "MISSING IN ACTION";
                 case "ДЕЗЕРТИР": return "LEFT THE ACTION";
                 case "РЕЙДЕР": return "RAIDER";

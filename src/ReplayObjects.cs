@@ -59,6 +59,7 @@ namespace RaidReplay
         bool disposed;
         readonly HashSet<string> reported=new();
         public bool Loading=>!loading.IsCompleted;
+        public IReadOnlyList<Flight> Flights=>tape.Flights;
         void Warn(string issue,Exception cause=null)
         {
             if(reported.Add(issue))Plugin.Log.LogWarning("Предметы повтора • "+issue, cause);
@@ -238,7 +239,7 @@ namespace RaidReplay
             if(!model.activeSelf)model.SetActive(true);
         }
 
-        public void Hand(int actor,Pose a,Pose b,float alpha)
+        public void Hand(int actor,Pose a,Pose b,float alpha,Transform palm)
         {
             if(info.HandProps==null || !info.HandProps.TryGetValue(a.ModelId,out var key) ||
                key==null || !held.TryGetValue(key,out var renderer))return;
@@ -249,8 +250,12 @@ namespace RaidReplay
                 if(!Has(a,index))index=Has(a,Rig.WeaponMesh)?Rig.WeaponMesh:Rig.Weapon;
                 if(!Has(a,index))return;
                 if(!Has(b,index))b=a;
-                Draw(renderer,Vector3.Lerp(a.BonePositions[index],b.BonePositions[index],alpha),
-                    Quaternion.Slerp(a.BoneRotations[index],b.BoneRotations[index],alpha));
+                var position=Vector3.Lerp(a.BonePositions[index],b.BonePositions[index],alpha);
+                // Keep the item in the replayed hand, whose arm length differs from the recorded one.
+                const int right=23;
+                if(palm && Has(a,right) && Has(b,right))
+                    position+=palm.position-Vector3.Lerp(a.BonePositions[right],b.BonePositions[right],alpha);
+                Draw(renderer,position,Quaternion.Slerp(a.BoneRotations[index],b.BoneRotations[index],alpha));
             }
             catch(Exception e){Warn("предмет в руках "+actor,e);}
             static bool Has(Pose p,int i)=>p.BonePositions.Length>i &&

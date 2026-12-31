@@ -17,6 +17,7 @@ namespace RaidReplay
         public float Time,Duration,Volume,Pitch,Range;
         public bool Loop;
         public Vector3 Position;
+        internal Cue Copy() => (Cue)MemberwiseClone();
     }
     // A projectile can split and restart after penetrating a surface. Only the
     // first path near its shooter should produce a report. Coalesce pellets.

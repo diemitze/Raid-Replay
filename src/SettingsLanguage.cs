@@ -26,7 +26,7 @@ namespace RaidReplay
                 var record=Setting("Enable recording","Включить",true,new ConfigDescription(
                     "Record new raids. The archive is available even when recording is off."));
                 var distant=Setting("Distant animations","Дальние анимации",true,new ConfigDescription(
-                    "Record animations of distant characters.",null,new BrowsableAttribute(false)));
+                    "Keep far bots animating so replays show them. Costs some FPS; turn off to save it."));
                 if(save)file.Save();
                 return (hz,record,distant);
             }

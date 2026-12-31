@@ -112,6 +112,7 @@ namespace RaidReplay
                 if (hidden) return;
                 timeline.Layout(RailWidth);
                 if (tactical && !help && Event.current.type == EventType.Repaint) Tags();
+                Trajectories();
                 Header();
                 Roster();
                 Timeline();
@@ -144,6 +145,7 @@ namespace RaidReplay
             Label(24, 0, 268, 64, location, size, White, true);
             Fill(new Rect(312, 20, 1.5f, 26), Line);
             string camera = attached >= 0 ? Language.Pick("От лица   /   ", "First person   /   ") + info.Actors[attached].Name : Language.Pick("Свободная камера", "Free camera");
+            if (Time.unscaledTime < brightnessUntil) camera = Language.Pick("Яркость   ", "Brightness   ") + settings.Brightness.Value + "%";
             Label(338, 0, W - 1120, 64, camera, 19, White);
             if (Button(new Rect(W-762, 12, 237, 41), Glyph.Layers, Language.Pick("Тактический", "Tactical"), tactical, key:"Tab")) Tactical();
             if (Button(new Rect(W-517, 12, 142, 41), Glyph.None, vision == 0 ? Language.Pick("Зрение", "Vision") : vision == 1 ? Language.Pick("ПНВ", "NVGs") : Language.Pick("Тепловизор", "Thermal"), vision != 0, key:"L")) Vision();
@@ -215,16 +217,26 @@ namespace RaidReplay
         void Timeline()
         {
             float y = DeckY;
-            Box(new Rect(24, y, W - 48, 95), Surface.Header);
-            var bar = new Rect(RailInset, y + 18, RailWidth, 7);
+            var deck = new Rect(24, y, W - 48, 95);
+            Fill(deck, new Color32(9, 13, 15, 228));
+            Fill(new Rect(deck.x, deck.y, deck.width, 1.5f), new Color(.72f, .69f, .6f, .55f));
+            var bar = new Rect(RailInset, y + 18, RailWidth, 6);
             float progress = Mathf.Clamp01(time / Mathf.Max(.01f, info.Duration));
-            Fill(bar, new Color32(68, 72, 71, 255));
-            if (progress > 0) Fill(new Rect(bar.x, bar.y, bar.width * progress, 7), Sand);
+            float head = bar.x + bar.width * progress;
             var ev = Event.current;
             Vector2 cursor = pointer;
             var hit = new Rect(bar.x - 8, y - 9, bar.width + 16, 45);
             bool onBar = !help && hit.Contains(cursor);
             int hover = onBar && !seekDrag ? timeline.Nearest(cursor.x - bar.x, 9) : -1;
+            var red = new Color32(232, 92, 70, 255);
+            // Stems first, so every label sits on top of them.
+            foreach (var b in timeline.Bubbles)
+            {
+                Rect r = BubbleRect(b);
+                float x = bar.x + timeline.Points[b.First];
+                if (Event.current.type == EventType.Repaint)
+                    Segment(new Vector2(Mathf.Clamp(x, r.x + 8, r.xMax - 8), r.yMax), new Vector2(x, bar.y), 1.2f, new Color(.91f, .36f, .27f, .5f));
+            }
             foreach (var b in timeline.Bubbles)
             {
                 Rect r = BubbleRect(b);
@@ -235,14 +247,15 @@ namespace RaidReplay
                 bool lit = hot || (hover >= b.First && hover <= b.Last);
                 if (lit) index = hover;
                 bool active = lit || focused;
-                Box(r, active ? Surface.Active : Surface.Bubble);
-                Icon(Glyph.Skull, r.x+11, r.center.y, 19, active ? Ink : White);
+                Fill(r, active ? (Color)Sand : (Color)new Color32(9, 13, 15, 225));
+                Fill(new Rect(r.x, r.yMax - 2, r.width, 2), red);
+                Icon(Glyph.Skull, r.x+10, r.center.y, 17, active ? (Color)Ink : (Color)red);
                 var kill = info.Kills[index];
                 string title = Clock(kill.Time);
                 if (b.Last > b.First) title += " ×" + (b.Last - b.First + 1);
-                int font = 17;
-                while (font > 11 && Width(title, font) > r.width-37) font--;
-                Label(r.x+32, r.y, r.width-36, r.height, title, font, active ? Ink : White, false, TextAnchor.MiddleCenter);
+                int font = 16;
+                while (font > 11 && Width(title, font, true) > r.width-35) font--;
+                Label(r.x+30, r.y, r.width-33, r.height, title, font, active ? Ink : White, true, TextAnchor.MiddleCenter);
                 if (hot && ev.type == EventType.MouseDown && ev.button == 0)
                 {
                     FocusKill(b.Next(selectedKill));
@@ -250,15 +263,28 @@ namespace RaidReplay
                 }
             }
 
-            for (int i = 0; i < timeline.Points.Length; ++i)
+            Fill(bar, new Color32(52, 59, 62, 255));
+            if (progress > 0) Fill(new Rect(bar.x, bar.y, head - bar.x, bar.height), Sand);
+            float every = info.Duration > 1200 ? 300 : info.Duration > 300 ? 60 : 15;
+            for (float at = every; at < info.Duration; at += every)
+                Fill(new Rect(bar.x + bar.width * at / info.Duration, bar.y, 1.5f, bar.height), new Color(0, 0, 0, .45f));
+            if (Event.current.type == EventType.Repaint)
             {
-                float x = bar.x + timeline.Points[i];
-                bool lit = i == hover || i == selectedKill;
-                Fill(new Rect(x-2.5f, y+14, 5, 15), lit ? White : Gold);
+                if (objects != null)
+                    foreach (var f in objects.Flights)
+                        if (f.Points.Count > 0)
+                            Disc(new Vector2(bar.x + bar.width * Mathf.Clamp01(f.Start / Mathf.Max(.01f, info.Duration)), bar.yMax + 8), 7, GrenadeTint(f.Kind));
+                for (int i = 0; i < timeline.Points.Length; ++i)
+                {
+                    var point = new Vector2(bar.x + timeline.Points[i], bar.center.y);
+                    bool lit = i == hover || i == selectedKill;
+                    Disc(point, lit ? 15 : 11, Ink);
+                    Disc(point, lit ? 11 : 7, lit ? (Color)White : (Color)red);
+                }
+                var knob = new Vector2(head, bar.center.y);
+                Disc(knob, onBar || seekDrag ? 26 : 21, new Color(.89f, .88f, .84f, .22f));
+                Disc(knob, onBar || seekDrag ? 17 : 14, White);
             }
-            float head = bar.x + bar.width * progress;
-            Fill(new Rect(head-5, y+8, 10, 28), Ink);
-            Fill(new Rect(head-3, y+8, 6, 28), White);
 
             float fraction = Mathf.Clamp01((cursor.x - bar.x) / bar.width);
             if (onBar || hover >= 0 || seekDrag)
@@ -351,7 +377,7 @@ namespace RaidReplay
         void Instructions()
         {
             Fill(new Rect(0,0,W,H),new Color(0,0,0,.62f));
-            var modal=new Rect(W/2-414,H/2-317,828,634);
+            var modal=new Rect(W/2-414,H/2-335,828,669);
             Box(modal, Surface.Modal);
             float x=modal.x+28,y=modal.y+18;
             Text(new Rect(x,y,660,51),Language.Pick("УПРАВЛЕНИЕ ПОВТОРОМ", "REPLAY CONTROLS"),24,Sand,TextAnchor.MiddleLeft,true);
@@ -367,6 +393,7 @@ namespace RaidReplay
             RowText(Language.Pick("ЛКМ по бойцу", "Click player"),Language.Pick("Подлететь, повторно — вид от лица, ещё раз — выйти", "Fly to player, click again for first person, again to exit"));
             RowText(Language.Pick("Стрелки вверх и вниз", "Up / down arrows"),Language.Pick("Предыдущий или следующий живой игрок", "Previous or next living player"));
             RowText("L   /   M",Language.Pick("Зрение, ПНВ, тепловизор   /   звук вкл. и выкл.", "Normal, night and thermal vision   /   toggle sound"));
+            RowText("G   /   [ ]",Language.Pick("Траектории гранат   /   яркость", "Grenade paths   /   brightness"));
             RowText("Tab",Language.Pick("Тактика, траектории выстрелов и линии взгляда", "Tactical view, shot paths and sight lines"));
             RowText(Language.Pick("Пробел   /   − +", "Space   /   − +"),Language.Pick("Пауза   /   изменить скорость", "Pause   /   change speed"));
             RowText(Language.Pick("Стрелки влево и вправо", "Left / right arrows"),Language.Pick("Перемотка на пять секунд", "Seek five seconds back or forward"));

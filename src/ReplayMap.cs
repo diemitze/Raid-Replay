@@ -266,6 +266,11 @@ namespace RaidReplay
             Plugin.Log.Game.LogInfo($"Рельеф • {terrain.name} • активен {terrain.gameObject.activeInHierarchy}, включён {terrain.enabled}, поверхность {terrain.drawHeightmap}, материал {terrain.materialTemplate}");
             // Scene isolation disables the live terrain visibility controllers.
             terrain.gameObject.layer=layer;
+            // Its Awake is blocked with the other scene scripts, so apply the ground textures by hand.
+            var splat=terrain.GetComponent<JBooth.MicroSplat.MicroSplatTerrain>();
+            if(splat)
+                try { splat.Sync(); }
+                catch(Exception e){Plugin.Log.LogWarning("MicroSplat • "+terrain.name,e);}
             if(!terrain.materialTemplate)
             {
                 if(!groundMaterial)

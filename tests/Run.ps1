@@ -9,7 +9,7 @@ if($LASTEXITCODE){throw 'Несовпадение метаданных сцен'
 $version=(& dotnet --list-sdks | Select-Object -Last 1)
 if ($version -notmatch '^(\S+) \[(.+)\]') {throw 'Нужен .NET SDK'}
 $csc=Join-Path "$($Matches[2])\$($Matches[1])" 'Roslyn\bincore\csc.dll'
-$files=@('src\Model.cs','src\Language.cs','src\GearLayout.cs','src\KillTimeline.cs','src\Tape.cs','src\Motion.cs','src\SoundTape.cs','src\GrenadeTape.cs','src\ReplayItems.cs','tests\TapeChecks.cs','tests\MotionChecks.cs','tests\ReplayItemChecks.cs') | ForEach-Object {Join-Path $root $_}
+$files=@('src\Model.cs','src\Language.cs','src\GearLayout.cs','src\KillTimeline.cs','src\Tape.cs','src\Clips.cs','src\Motion.cs','src\SoundTape.cs','src\GrenadeTape.cs','src\ReplayItems.cs','tests\TapeChecks.cs','tests\ClipChecks.cs','tests\MotionChecks.cs','tests\ReplayItemChecks.cs') | ForEach-Object {Join-Path $root $_}
 $files+=@('src\LabCylinders.cs','src\ReplaySettings.cs','src\SettingsLanguage.cs','tests\ArchiveChecks.cs') | ForEach-Object {Join-Path $root $_}
 $files+=@('src\HitTape.cs','src\HitCells.cs','tests\HitChecks.cs') | ForEach-Object {Join-Path $root $_}
 $files+=Join-Path $root 'src\TabTransition.cs'

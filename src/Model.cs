@@ -53,6 +53,7 @@ namespace RaidReplay
         public string WeaponId, AmmoId;
         public int Level;
         public float Distance, Time;
+        internal Kill Copy() => (Kill)MemberwiseClone();
     }
 
     internal sealed class Shot

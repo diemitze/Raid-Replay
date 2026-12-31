@@ -264,6 +264,7 @@ namespace RaidReplay
                 bool hold=paused || help || seekDrag || waitForModels;
                 sound.Sync(time,rates[speed],hold);
                 if(!hold)PlayReports();
+                world.Brightness=settings.Brightness.Value*.01f;
                 world.Render(vision,false,tactical);
             }
             catch(Exception e)
@@ -313,6 +314,9 @@ namespace RaidReplay
             if(Input.GetKeyDown(KeyCode.M)) sound.Muted=!sound.Muted;
             if(Input.GetKeyDown(KeyCode.Minus)) speed=Math.Max(0,speed-1);
             if(Input.GetKeyDown(KeyCode.Equals)) speed=Math.Min(rates.Length-1,speed+1);
+            if(Input.GetKeyDown(KeyCode.G)) settings.Trajectories.Value=!settings.Trajectories.Value;
+            if(Input.GetKeyDown(KeyCode.LeftBracket)) Brighten(-10);
+            if(Input.GetKeyDown(KeyCode.RightBracket)) Brighten(10);
             if(Input.GetKeyDown(KeyCode.J)) JumpKill(false);
             if(Input.GetKeyDown(KeyCode.K)) JumpKill(true);
         }
@@ -329,6 +333,12 @@ namespace RaidReplay
             if(tracks!=null) foreach(var tr in tracks) if(tr!=null)tr.LastShot=-1;
             waitForModels=true;
             sound?.Silence();
+        }
+        float brightnessUntil;
+        void Brighten(int step)
+        {
+            settings.Brightness.Value+=step;
+            brightnessUntil=Time.unscaledTime+2;
         }
         void Tactical(){tactical=!tactical;map.SetTactical(tactical);}
         void Vision()
@@ -518,7 +528,7 @@ namespace RaidReplay
                 {
                     tr.Model.Tactical(tactical && vision!=2 ? world.Side(info,i) : null,world.Rifle,tactical);
                     tr.Model.Place(tr.A,tr.B,tr.Blend,i==attached);
-                    if(tr.A.Alive)objects.Hand(i,tr.A,tr.B,tr.Blend);
+                    if(tr.A.Alive)objects.Hand(i,tr.A,tr.B,tr.Blend,tr.Model.RightPalm);
                     if(tr.FallAge>=0) tr.Model.Settle(tr.Position,tr.Look,tr.FallAge);
                 }
                 if(tactical && i!=attached && tr.A.Alive)

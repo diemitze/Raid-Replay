@@ -32,7 +32,9 @@ namespace RaidReplay
         private int lastTick;
         private bool stopping;
         long totalTicks, worstTicks;
-        int samples, skippedTicks;
+        int samples, skippedTicks, slowSamples;
+        // Capturing a model takes milliseconds, so a spawn wave is spread over several samples.
+        bool modelBudget;
         bool deathSubscribed;
         public bool Active => info != null;
         internal float Elapsed => (float)Math.Max(0, Time.timeAsDouble - startTime);
@@ -166,7 +168,7 @@ namespace RaidReplay
             }
             catch (Exception ex) { Report("состояние персонажа", ex); }
             startTime = Time.timeAsDouble;
-            samples = skippedTicks = 0;
+            samples = skippedTicks = slowSamples = 0;
             totalTicks = worstTicks = 0;
             lastTick = -1;
             start(info);
@@ -199,11 +201,18 @@ namespace RaidReplay
                     lastTick = tick;
                     long mark = System.Diagnostics.Stopwatch.GetTimestamp();
                     SampleGrenades(now);
+                    modelBudget=true;
                     CaptureFrame(now);
                     long ticks = System.Diagnostics.Stopwatch.GetTimestamp()-mark;
                     totalTicks += ticks;
                     worstTicks = Math.Max(worstTicks,ticks);
                     samples++;
+                    double ms=ticks*1000d/System.Diagnostics.Stopwatch.Frequency;
+                    if(ms>=8 && slowSamples<20)
+                    {
+                        slowSamples++;
+                        Plugin.Log.LogInfo($"Slow sample | {ms:0.0} ms, sample {samples}, actors {info.Actors.Count}, new model {!modelBudget}");
+                    }
                     if(samples == 1) Plugin.Log.LogInfo($"Первый замер • участников {info.Actors.Count}");
                     if(samples % (info.Hz*60) == 0) ReportTiming();
                 }
@@ -334,25 +343,26 @@ namespace RaidReplay
                 if (!player || player.Profile?.Id == null || !player.PlayerBones) return;
                 var rig = Identify(player);
                 if (rig.Dead || player.HealthController?.IsAlive == false) return;
-                RefreshModel(player, rig, frame.Time);
+                if(modelBudget && RefreshModel(player, rig, frame.Time)) modelBudget=false;
                 frame.Poses.Add(rig.Read(player, rig.Index == info.LocalActor));
             }
             catch (Exception ex) { Report("поза игрока", ex); }
         }
 
-        private void RefreshModel(Player player, Rig rig, float time)
+        private bool RefreshModel(Player player, Rig rig, float time)
         {
             var hands = player.HandsController;
             var held = hands ? hands.Item : null;
             bool refresh = rig.Player != player || !GameThread.Same(held, rig.Held) || hands != rig.Hands;
             try { refresh = rig.EquipmentChanged(player, time, refresh) || refresh; }
             catch (Exception ex) { Report("смена экипировки", ex); }
-            if (!refresh) return;
+            if (!refresh) return false;
             if (rig.Player != player) rig.Bind(player);
             rig.Held = held;
             rig.Hands = hands;
             try { visual(rig.Index, player); }
             catch (Exception ex) { Report("модель игрока", ex); }
+            return true;
         }
 
         private void Death(Player victim, IPlayer attacker, DamageInfo hit, EBodyPart part)

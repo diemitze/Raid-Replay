@@ -105,13 +105,15 @@ namespace RaidReplay
     {
         readonly RaidInfo info;
         readonly BinaryWriter file;
+        readonly string path;
         readonly Dictionary<int,Transform[]> rigs=new Dictionary<int,Transform[]>();
         readonly Dictionary<int,int> current=new Dictionary<int,int>();
         int nextId;
         public ModelCapture(string dir,RaidInfo info)
         {
             this.info=info;
-            file=new BinaryWriter(File.Create(Path.Combine(dir,"models.rr")));
+            path=Path.Combine(dir,"models.rr");
+            file=new BinaryWriter(new FileStream(path,FileMode.Create,FileAccess.Write,FileShare.Read));
             file.Write(Codec.Magic);
         }
         readonly Dictionary<Animator,AnimatorCullingMode> originalModes=new Dictionary<Animator,AnimatorCullingMode>();
@@ -188,6 +190,14 @@ namespace RaidReplay
                 }
             }
             catch(Exception e){Plugin.Log.LogWarning("Не удалось сохранить модель "+actor, e);}
+        }
+        public byte[] Snapshot()
+        {
+            file.Flush();
+            using var source=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+            var bytes=new byte[source.Length];
+            source.ReadExactly(bytes);
+            return bytes;
         }
         public void BindCorpse(int actor,PlayerBones bones)
         {
@@ -405,6 +415,7 @@ namespace RaidReplay
         public int Id {get;private set;}
         public bool IsLoading=>!finished;
         public Transform Weapon=>weapon;
+        public Transform RightPalm=>bones!=null && bones.Length>23 ? bones[23] : null;
         public bool Armed=>!stowed && !switchFailed && firearm;
         internal ShotAudio Audio {get;private set;}=new();
         PlayerVisualRepresentation outfit;
@@ -752,7 +763,9 @@ namespace RaidReplay
                 }
                 // A captured first-person hand can be outside the reach of the
                 // third-person skeleton. Always keep the menu rig's bone lengths.
-                if(Arm(i))
+                // First person is the exception: the camera sits where the raid's eyes were,
+                // so only the recorded arm positions line up with the recorded gun.
+                if(Arm(i) && !firstPerson)
                 {
                     bones[i].rotation=Quaternion.Slerp(a.BoneRotations[i],b.BoneRotations[i],t);
                     continue;
@@ -765,10 +778,17 @@ namespace RaidReplay
             from=a;to=b;blend=t;
             try
             {
+                if(firstPerson)
+                {
+                    ApplyWeapon();
+                    return;
+                }
                 if(!firearm || gripWarning || !a.Alive || !b.Alive || a.HandsBusy || b.HandsBusy ||
                     !Valid(Rig.WeaponMesh))
                 {
                     ApplyWeapon();
+                    HoldWeapon();
+                    if(a.Alive && b.Alive)ReachLeft();
                     return;
                 }
                 // Run the same menu model IK once, after the recorded torso pose.
@@ -778,6 +798,7 @@ namespace RaidReplay
                 try { nativePoser.LateUpdate(); }
                 finally { solving=null; RestoreArmLengths(); }
                 if(!applied)throw new InvalidOperationException("EFT не вызвал ShiftWeaponRoot");
+                HoldWeapon();
                 if(!reported)
                 {
                     reported=true;
@@ -807,6 +828,52 @@ namespace RaidReplay
                 Plugin.Log.LogInfo($"IK EFT • модель {Id} • костей {count} • левая {Error(0)} • правая {Error(1)}");
             }
             catch(Exception e){Plugin.Log.LogWarning("Замер IK", e);}
+        }
+
+        // The recorded gun sits where the raid skeleton's hand was. When this arm cannot
+        // reach that spot (reloading, looting, dead), bring the gun to the hand instead.
+        void HoldWeapon()
+        {
+            const int right=23;
+            var palm=RightPalm;
+            var mesh=targets[1];
+            if(!palm || !mesh || !Valid(Rig.WeaponMesh) || !Valid(right))return;
+            var assembly=weaponRoot && mesh.IsChildOf(weaponRoot) ? weaponRoot : targets[0];
+            if(!assembly || !mesh.IsChildOf(assembly) || palm.IsChildOf(assembly))return;
+            var held=Vector3.Lerp(from.BonePositions[Rig.WeaponMesh],to.BonePositions[Rig.WeaponMesh],blend)-
+                Vector3.Lerp(from.BonePositions[right],to.BonePositions[right],blend);
+            var drift=palm.position+held-mesh.position;
+            if(drift.sqrMagnitude>.0016f && drift.sqrMagnitude<1)assembly.position+=drift;
+        }
+
+        // The solver is off while the hands are busy, and the menu rig's shorter arm
+        // leaves the left hand away from where it was relative to the gun.
+        void ReachLeft()
+        {
+            const int palm=12;
+            var upper=bones[8];
+            var elbow=bones[9];
+            var hand=bones[palm];
+            var mesh=targets[1];
+            if(!upper || !elbow || !hand || !mesh || !Valid(Rig.WeaponMesh) || !Valid(palm))return;
+            var offset=Vector3.Lerp(from.BonePositions[palm],to.BonePositions[palm],blend)-
+                Vector3.Lerp(from.BonePositions[Rig.WeaponMesh],to.BonePositions[Rig.WeaponMesh],blend);
+            if(offset.sqrMagnitude>1)return;
+            var target=mesh.position+offset;
+            var turn=hand.rotation;
+            float first=Vector3.Distance(upper.position,elbow.position);
+            float second=Vector3.Distance(elbow.position,hand.position);
+            float reach=Mathf.Clamp(Vector3.Distance(upper.position,target),Mathf.Abs(first-second)+.001f,first+second-.001f);
+            if(first<.01f || second<.01f)return;
+            // Bend the elbow to the target distance in its current plane, then aim the whole arm.
+            var a=upper.position-elbow.position;
+            var b=hand.position-elbow.position;
+            var axis=Vector3.Cross(a,b);
+            if(axis.sqrMagnitude<.000001f)axis=Vector3.Cross(a,Vector3.up);
+            float wanted=Mathf.Acos(Mathf.Clamp((first*first+second*second-reach*reach)/(2*first*second),-1,1))*Mathf.Rad2Deg;
+            elbow.rotation=Quaternion.AngleAxis(wanted-Vector3.Angle(a,b),axis.normalized)*elbow.rotation;
+            upper.rotation=Quaternion.FromToRotation(hand.position-upper.position,target-upper.position)*upper.rotation;
+            hand.rotation=turn;
         }
 
         bool Valid(int index)

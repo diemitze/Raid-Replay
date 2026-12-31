@@ -12,6 +12,22 @@ Raid Replay records your SPT raids and lets you revisit them from the main menu.
 2. Start the game and complete a raid. Recording defaults to 30 Hz.
 3. Click the camera beside the play button in the main menu. Select a raid and click **Watch**. Open **Settings** in the archive to turn recording off or select 20, 30 or 60 Hz for the next raid.
 
+## Clips
+
+Turn on **Clips only** in the archive settings to keep the raid in memory and save just the parts you pick. It applies from the next raid. Keys and lengths are in the `Clips` section of the plugin config.
+
+| Key in raid | Action |
+| --- | --- |
+| F8 | Save the last 15 seconds |
+| F9 | Save the last 60 seconds |
+| F10 | Start recording, press again to stop and save (10 minutes at most) |
+
+In raid a small panel shows the keys, how much is buffered and the REC timer. `Clip widget` and `Widget corner` hide or move it.
+
+Dying saves the last 60 seconds by itself (`Clip on death`). A clip can start up to a second early, and bodies of players killed before it starts are not shown.
+
+## Controls
+
 | Control | Action |
 | --- | --- |
 | WASD, Q / E | Move, descend or ascend |

@@ -21,6 +21,7 @@ namespace RaidReplay
         public Pose Pose;
         public float[] Loss;
         public bool Lethal;
+        internal HitRecord Copy() => (HitRecord)MemberwiseClone();
 
         public float Total
         {

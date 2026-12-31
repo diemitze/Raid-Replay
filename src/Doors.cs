@@ -70,6 +70,34 @@ namespace RaidReplay
             }
             last=now;
         }
+        // Copies the keys so a clip can be written while the doors keep moving.
+        public Action<string,float,float> Snapshot()
+        {
+            var copy=new DoorTape();
+            foreach(var pair in tracks)
+            {
+                var track=new Track();
+                track.Keys.AddRange(pair.Value.Keys);
+                copy.tracks.Add(pair.Key,track);
+            }
+            return (dir,from,to)=>
+            {
+                foreach(var track in copy.tracks.Values)
+                {
+                    var keys=track.Keys;
+                    int first=keys.FindLastIndex(k=>k.Time<=from);
+                    if(first>0)keys.RemoveRange(0,first);
+                    keys.RemoveAll(k=>k.Time>to);
+                    for(int i=0;i<keys.Count;i++)
+                    {
+                        var key=keys[i];
+                        key.Time=Math.Max(0,key.Time-from);
+                        keys[i]=key;
+                    }
+                }
+                copy.Save(dir);
+            };
+        }
         public void Save(string dir)
         {
             using(var w=new BinaryWriter(File.Create(Path.Combine(dir,"doors.rr"))))

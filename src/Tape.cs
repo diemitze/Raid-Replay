@@ -13,6 +13,8 @@ namespace RaidReplay
     internal static class Codec
     {
         public const int Magic = 0x31505252;
+        // frames.rr with delta packed, Brotli compressed chunks. Magic is the old Deflate layout.
+        public const int Packed = 0x32505252;
         public static void Put(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
         public static Vector3 Get(BinaryReader r) => new Vector3 { x=Number(r), y=Number(r), z=Number(r) };
         internal static float Number(BinaryReader r)
@@ -30,8 +32,11 @@ namespace RaidReplay
             x=o.x+r.ReadInt16()*.001f, y=o.y+r.ReadInt16()*.001f, z=o.z+r.ReadInt16()*.001f };
         static void Put(BinaryWriter w, Quaternion q)
         {
-            w.Write(Pack(q.x*32767)); w.Write(Pack(q.y*32767)); w.Write(Pack(q.z*32767)); w.Write(Pack(q.w*32767));
+            w.Write(Coarse(q.x)); w.Write(Coarse(q.y)); w.Write(Coarse(q.z)); w.Write(Coarse(q.w));
         }
+        // Steps of 8 (about 0.01 degrees) drop animation noise that would not compress.
+        static short Coarse(float v) => Pack(Math.Round(v*32767/8)*8);
+        static short Pack(double v) => (short)Math.Min(32767, Math.Max(-32767, v));
         static Quaternion Rotation(BinaryReader r)
         {
             float x=r.ReadInt16(), y=r.ReadInt16(), z=r.ReadInt16(), w=r.ReadInt16();
@@ -47,8 +52,10 @@ namespace RaidReplay
         {
             w.Write(f.Time);
             w.Write((ushort)Count(f.Poses.Count,512));
-            foreach(var p in f.Poses)
-            {
+            foreach(var p in f.Poses) Encode(w,p);
+        }
+        public static void Encode(BinaryWriter w, Pose p)
+        {
                 w.Write((ushort)Count(p.Actor,4095)); w.Write(p.Alive); w.Write(p.ModelId);
                 Put(w,p.Position); Put(w,p.Rotation); Rel(w,p.Eye,p.Position); Put(w,p.Look);
                 w.Write(Pack(p.Fov*100));
@@ -67,7 +74,6 @@ namespace RaidReplay
                 int n=Count(p.BonePositions?.Length ?? 0,96);
                 w.Write((byte)n);
                 for(int i=0;i<n;i++) { Rel(w,p.BonePositions[i],p.Position); Put(w,p.BoneRotations[i]); }
-            }
         }
         public static Frame Decode(BinaryReader r,bool deathsOnly=false,MotionIndex motion=null)
         {
@@ -285,10 +291,175 @@ namespace RaidReplay
         internal RecordingSpaceException(string message) : base(message) {}
     }
 
+    internal sealed class Chunk
+    {
+        public float Start,End;
+        public int Frames,Raw;
+        public byte[] Data;
+    }
+
+    // A packed block is a table of frames followed by the pose records. Records of one actor and
+    // size are stored as differences from the previous one, column by column.
+    internal static class Blocks
+    {
+        public static byte[] Pack(List<(float time,List<byte[]> poses)> frames)
+        {
+            var output=new MemoryStream();
+            var w=new BinaryWriter(output);
+            var groups=new Dictionary<(int,int),List<byte[]>>();
+            var order=new List<List<byte[]>>();
+            foreach(var (time,poses) in frames)
+            {
+                w.Write(time); w.Write((ushort)poses.Count);
+                foreach(var pose in poses)
+                {
+                    int actor=pose[0]|pose[1]<<8;
+                    w.Write((ushort)actor); w.Write((ushort)pose.Length);
+                    if(!groups.TryGetValue((actor,pose.Length),out var group))
+                    {
+                        groups.Add((actor,pose.Length),group=new List<byte[]>());
+                        order.Add(group);
+                    }
+                    group.Add(pose);
+                }
+            }
+            foreach(var group in order)
+            {
+                int length=group[0].Length;
+                var diff=new byte[group.Count][];
+                for(int k=0;k<diff.Length;k++) diff[k]=k==0 ? group[0] : Delta(group[k],group[k-1]);
+                var column=new byte[group.Count];
+                for(int i=0;i<length;i++)
+                {
+                    for(int k=0;k<column.Length;k++) column[k]=diff[k][i];
+                    w.Write(column);
+                }
+            }
+            w.Flush();
+            return output.ToArray();
+        }
+
+        // Back to the plain layout that Codec.Decode reads.
+        public static byte[] Unpack(byte[] block,int frames)
+        {
+            var r=new BinaryReader(new MemoryStream(block));
+            var times=new float[frames];
+            var records=new byte[frames][][];
+            var groups=new Dictionary<(int,int),List<(int frame,int slot)>>();
+            var order=new List<(int length,List<(int frame,int slot)> members)>();
+            long total=0;
+            for(int f=0;f<frames;f++)
+            {
+                times[f]=r.ReadSingle();
+                int count=Codec.Count(r.ReadUInt16(),512);
+                records[f]=new byte[count][];
+                for(int slot=0;slot<count;slot++)
+                {
+                    int actor=r.ReadUInt16(), length=Codec.Count(r.ReadUInt16(),4096);
+                    if((total+=length)>block.Length) throw new EndOfStreamException();
+                    if(!groups.TryGetValue((actor,length),out var group))
+                    {
+                        groups.Add((actor,length),group=new List<(int,int)>());
+                        order.Add((length,group));
+                    }
+                    group.Add((f,slot));
+                }
+            }
+            foreach(var (length,members) in order)
+            {
+                var rows=new byte[members.Count][];
+                for(int k=0;k<rows.Length;k++) rows[k]=new byte[length];
+                for(int i=0;i<length;i++)
+                    for(int k=0;k<rows.Length;k++) rows[k][i]=r.ReadByte();
+                for(int k=0;k<rows.Length;k++)
+                {
+                    if(k>0) Restore(rows[k],rows[k-1]);
+                    records[members[k].frame][members[k].slot]=rows[k];
+                }
+            }
+            if(r.BaseStream.Position!=block.Length) throw new InvalidDataException(Language.Pick("Повреждён блок записи.", "Corrupt recording block."));
+            var output=new MemoryStream();
+            var w=new BinaryWriter(output);
+            for(int f=0;f<frames;f++)
+            {
+                w.Write(times[f]); w.Write((ushort)records[f].Length);
+                foreach(var record in records[f]) w.Write(record);
+            }
+            w.Flush();
+            return output.ToArray();
+        }
+
+        // Int16 lanes are aligned to the end of the record, where the bones are.
+        static byte[] Delta(byte[] now,byte[] before)
+        {
+            var result=new byte[now.Length];
+            int odd=now.Length & 1;
+            if(odd==1) result[0]=(byte)(now[0]-before[0]);
+            for(int i=odd;i<now.Length;i+=2)
+            {
+                short d=(short)((now[i]|now[i+1]<<8)-(before[i]|before[i+1]<<8));
+                int zigzag=(d<<1)^(d>>15);
+                result[i]=(byte)zigzag; result[i+1]=(byte)(zigzag>>8);
+            }
+            return result;
+        }
+        static void Restore(byte[] row,byte[] before)
+        {
+            int odd=row.Length & 1;
+            if(odd==1) row[0]=(byte)(row[0]+before[0]);
+            for(int i=odd;i<row.Length;i+=2)
+            {
+                int zigzag=row[i]|row[i+1]<<8;
+                int value=(before[i]|before[i+1]<<8)+((zigzag>>1)^-(zigzag&1));
+                row[i]=(byte)value; row[i+1]=(byte)(value>>8);
+            }
+        }
+
+        public static byte[] Compress(byte[] raw)
+        {
+            var output=new MemoryStream();
+            using(var z=new BrotliStream(output,System.IO.Compression.CompressionLevel.Optimal,true)) z.Write(raw,0,raw.Length);
+            return output.ToArray();
+        }
+        public static byte[] Decompress(byte[] data,int size,bool packed)
+        {
+            var raw=new byte[size];
+            var source=new MemoryStream(data);
+            using Stream z=packed ? new BrotliStream(source,CompressionMode.Decompress) : new DeflateStream(source,CompressionMode.Decompress);
+            for(int n=0;n<raw.Length;)
+            {
+                int got=z.Read(raw,n,raw.Length-n);
+                if(got==0) throw new InvalidDataException(Language.Pick("Оборванный кадр.", "Incomplete frame."));
+                n+=got;
+            }
+            return raw;
+        }
+
+        // Moves a buffered chunk so that the clip starts at zero.
+        public static Chunk Shift(Chunk c,float offset)
+        {
+            var raw=Decompress(c.Data,c.Raw,true);
+            int at=0;
+            for(int f=0;f<c.Frames;f++)
+            {
+                BitConverter.TryWriteBytes(raw.AsSpan(at),BitConverter.ToSingle(raw,at)-offset);
+                at+=6+4*BitConverter.ToUInt16(raw,at+4);
+            }
+            return new Chunk{Start=c.Start-offset,End=c.End-offset,Frames=c.Frames,Raw=c.Raw,Data=Compress(raw)};
+        }
+        public static void Write(BinaryWriter w,Chunk c)
+        {
+            w.Write(c.Start); w.Write(c.Frames); w.Write(c.Raw); w.Write(c.Data.Length); w.Write(c.Data);
+        }
+    }
+
+    // Writes chunks to frames.rr, or keeps the newest ones in memory for clips.
     internal sealed class TapeWriter : IDisposable
     {
+        sealed class Request { public float From; public Action<List<Chunk>> Done; }
         readonly string folder;
-        readonly BlockingCollection<Frame> queue=new BlockingCollection<Frame>(180);
+        readonly float keep;
+        readonly BlockingCollection<object> queue=new BlockingCollection<object>(180);
         readonly Thread worker;
         volatile Exception error;
         bool closed;
@@ -302,48 +473,80 @@ namespace RaidReplay
             worker=new Thread(Run){Name="RaidReplay IO",IsBackground=true};
             worker.Start();
         }
+        public TapeWriter(float keepSeconds)
+        {
+            keep=keepSeconds;
+            worker=new Thread(Run){Name="RaidReplay IO",IsBackground=true};
+            worker.Start();
+        }
         public bool Add(Frame frame)
         {
             if(error!=null) throw new IOException(Language.Pick("Запись остановлена.", "Recording stopped."),error);
             if(closed || (Frames>0 && frame.Time<=LastTime) || !queue.TryAdd(frame)) return false;
             Frames++; LastTime=frame.Time; return true;
         }
+        // Buffered chunks from this time on are kept however old they are. Queued, so that
+        // releasing a hold cannot overtake the Take before it.
+        public void Hold(float from)
+        {
+            if(!closed && error==null) queue.Add(from);
+        }
+        // done runs on the writer thread with the chunks that reach back to from.
+        public void Take(float from,Action<List<Chunk>> done)
+        {
+            if(!closed && error==null) queue.Add(new Request{From=from,Done=done});
+        }
         void Run()
         {
             try
             {
-                using(var file=new FileStream(Path.Combine(folder,"frames.rr"),FileMode.CreateNew,FileAccess.Write,FileShare.None,65536))
-                using(var tape=new BinaryWriter(file))
-                using(var memory=new MemoryStream())
-                using(var block=new BinaryWriter(memory))
+                using var tape=folder==null ? null : new BinaryWriter(new FileStream(Path.Combine(folder,"frames.rr"),FileMode.CreateNew,FileAccess.Write,FileShare.None,65536));
+                tape?.Write(Codec.Packed);
+                using var memory=new MemoryStream();
+                using var block=new BinaryWriter(memory);
+                var pending=new List<(float time,List<byte[]> poses)>();
+                var buffer=new List<Chunk>();
+                int bytes=0;
+                float check=0, hold=float.MaxValue;
+                void Flush()
                 {
-                    tape.Write(Codec.Magic);
-                    float start=0, check=0;
-                    int count=0;
-                    void Flush()
-                    {
-                        if(count==0) return;
-                        tape.Write(start); tape.Write(count); tape.Write((int)memory.Length);
-                        long offset=file.Position;
-                        tape.Write(0);
-                        using(var z=new DeflateStream(file,System.IO.Compression.CompressionLevel.Fastest,true)) memory.WriteTo(z);
-                        long end=file.Position;
-                        file.Position=offset; tape.Write((int)(end-offset-4)); file.Position=end;
-                        memory.SetLength(0); count=0;
-                    }
-                    foreach(var frame in queue.GetConsumingEnumerable())
-                    {
-                        if(frame.Time>=check)
-                        {
-                            if(!Library.HasRoom(folder)) throw new RecordingSpaceException(Language.Pick("Осталось мало места для записи.", "Low disk space."));
-                            check=frame.Time+10;
-                        }
-                        if(frame.Time-start>=1 || count>=90 || memory.Length>=4*1024*1024) Flush();
-                        if(count==0) start=frame.Time;
-                        Codec.Encode(block,frame); count++;
-                    }
-                    Flush();
+                    if(pending.Count==0) return;
+                    var raw=Blocks.Pack(pending);
+                    var chunk=new Chunk{Start=pending[0].time,End=pending[pending.Count-1].time,Frames=pending.Count,Raw=raw.Length,Data=Blocks.Compress(raw)};
+                    pending.Clear(); bytes=0;
+                    if(tape!=null) { Blocks.Write(tape,chunk); return; }
+                    buffer.Add(chunk);
+                    float oldest=Math.Min(chunk.End-keep,hold);
+                    while(buffer.Count>1 && buffer[1].Start<=oldest) buffer.RemoveAt(0);
                 }
+                foreach(var item in queue.GetConsumingEnumerable())
+                {
+                    if(item is Request request)
+                    {
+                        Flush();
+                        request.Done(buffer.FindAll(c=>c.End>=request.From));
+                        continue;
+                    }
+                    if(item is float from) { hold=from; continue; }
+                    var frame=(Frame)item;
+                    if(tape!=null && frame.Time>=check)
+                    {
+                        if(!Library.HasRoom(folder)) throw new RecordingSpaceException(Language.Pick("Осталось мало места для записи.", "Low disk space."));
+                        check=frame.Time+10;
+                    }
+                    if(pending.Count>0 && (frame.Time-pending[0].time>=1 || pending.Count>=90 || bytes>=4*1024*1024)) Flush();
+                    var poses=new List<byte[]>(Codec.Count(frame.Poses.Count,512));
+                    foreach(var pose in frame.Poses)
+                    {
+                        memory.SetLength(0);
+                        Codec.Encode(block,pose);
+                        var record=memory.ToArray();
+                        bytes+=record.Length;
+                        poses.Add(record);
+                    }
+                    pending.Add((frame.Time,poses));
+                }
+                Flush();
             }
             catch(Exception e){error=e;}
         }
@@ -386,8 +589,9 @@ namespace RaidReplay
 
     internal sealed class TapeReader : IDisposable
     {
-        struct Chunk { public float Start; public int Frames,Raw,Size; public long Offset; }
-        readonly List<Chunk> index=new List<Chunk>();
+        struct Entry { public float Start; public int Frames,Raw,Size; public long Offset; }
+        readonly List<Entry> index=new List<Entry>();
+        bool packed;
         readonly BinaryReader reader;
         int cached=-1, nextId=-1;
         Frame[] block, next;
@@ -397,10 +601,12 @@ namespace RaidReplay
             try
             {
                 var stream=reader.BaseStream;
-                if(reader.ReadInt32()!=Codec.Magic) throw new InvalidDataException(Language.Pick("Неизвестный формат записи.", "Unknown recording format."));
+                int magic=reader.ReadInt32();
+                packed=magic==Codec.Packed;
+                if(!packed && magic!=Codec.Magic) throw new InvalidDataException(Language.Pick("Неизвестный формат записи.", "Unknown recording format."));
                 while(stream.Position<stream.Length)
                 {
-                    var c=new Chunk{Start=reader.ReadSingle(),Frames=Codec.Count(reader.ReadInt32(),90),
+                    var c=new Entry{Start=reader.ReadSingle(),Frames=Codec.Count(reader.ReadInt32(),90),
                         Raw=Codec.Count(reader.ReadInt32(),8<<20), Size=Codec.Count(reader.ReadInt32(),9<<20), Offset=stream.Position};
                     if(c.Frames==0 || c.Size==0 || c.Offset+c.Size>stream.Length || !(c.Start>=0 && c.Start<86400) ||
                        (index.Count>0 && c.Start<=index[index.Count-1].Start) || index.Count>=100000) throw new InvalidDataException(Language.Pick("Повреждён индекс записи.", "Corrupt recording index."));
@@ -424,16 +630,8 @@ namespace RaidReplay
         {
             var c=index[i];
             reader.BaseStream.Position=c.Offset;
-            var raw=new byte[c.Raw];
-            using(var z=new DeflateStream(new MemoryStream(reader.ReadBytes(c.Size)),CompressionMode.Decompress))
-            {
-                for(int n=0;n<raw.Length;)
-                {
-                    int got=z.Read(raw,n,raw.Length-n);
-                    if(got==0) throw new InvalidDataException(Language.Pick("Оборванный кадр.", "Incomplete frame."));
-                    n+=got;
-                }
-            }
+            var raw=Blocks.Decompress(reader.ReadBytes(c.Size),c.Raw,packed);
+            if(packed) raw=Blocks.Unpack(raw,c.Frames);
             var frames=new Frame[c.Frames];
             using(var r=new BinaryReader(new MemoryStream(raw)))
             {

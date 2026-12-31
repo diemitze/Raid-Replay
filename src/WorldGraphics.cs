@@ -23,6 +23,7 @@ namespace RaidReplay
         Material fogMaterial;
         bool fogChecked, hitReported;
         int lineCount;
+        public float Brightness=1;
         bool linesDisabled;
 
         public WorldGraphics()
@@ -209,8 +210,9 @@ namespace RaidReplay
             }
             Camera.backgroundColor=hit ? HitBackground : inspect ? new Color32(33,39,41,255)
                 : tactical ? new Color32(76,88,94,255) : new Color32(164,189,207,255);
-            key.intensity=tactical || inspect ? 1.25f : .85f;
-            fill.intensity=tactical || inspect ? .65f : .36f;
+            float boost=inspect || hit ? 1 : Brightness;
+            key.intensity=(tactical || inspect ? 1.25f : .85f)*boost;
+            fill.intensity=(tactical || inspect ? .65f : .36f)*boost;
             Camera.cullingMask=tactical ? 1<<Layer : Mask;
             Camera.renderingPath=(tactical && vision!=2) || inspect ? RenderingPath.Forward : RenderingPath.DeferredShading;
             Camera.depthTextureMode=vision==2 || hitFog!=null ? DepthTextureMode.Depth : DepthTextureMode.None;
@@ -218,8 +220,16 @@ namespace RaidReplay
             float oldNight=Shader.GetGlobalFloat("_NightVisionOn");
             float oldThermal=Shader.GetGlobalFloat("_ThermalVisionOn");
             float oldBias=QualitySettings.lodBias;
+            var ambientMode=RenderSettings.ambientMode;
+            var ambient=RenderSettings.ambientLight;
             try
             {
+                // The map's baked bounce light does not come with the scenes, which leaves shadows black.
+                if(!inspect && !hit && boost>1)
+                {
+                    RenderSettings.ambientMode=AmbientMode.Flat;
+                    RenderSettings.ambientLight=new Color(.42f,.45f,.5f)*(boost-.7f);
+                }
                 if(tactical) QualitySettings.lodBias=Mathf.Max(oldBias,1.5f);
                 Shader.SetGlobalFloat("_NightVisionOn",vision==1 ? 1f : 0f);
                 Shader.SetGlobalFloat("_ThermalVisionOn",vision==2 ? 1f : 0f);
@@ -230,6 +240,8 @@ namespace RaidReplay
                 Shader.SetGlobalFloat("_NightVisionOn",oldNight);
                 Shader.SetGlobalFloat("_ThermalVisionOn",oldThermal);
                 if(tactical) QualitySettings.lodBias=oldBias;
+                RenderSettings.ambientMode=ambientMode;
+                RenderSettings.ambientLight=ambient;
             }
         }
         public void Draw(int vision, SwipeBlur blur = default)

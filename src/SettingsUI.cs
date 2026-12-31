@@ -78,18 +78,20 @@ namespace RaidReplay
         {
             Box(new Rect(x,y,Width,Height),Surface.Modal);
             Section(0,Glyph.Archive,Pick("ЗАПИСЬ И АРХИВ","RECORDING AND ARCHIVE"));
-            Toggle(78,Pick("Записывать новые рейды","Record new raids"),settings.Record);
-            Hint(127,Pick("Архив доступен и при выключенной записи.","The archive stays available when recording is off."));
-            Caption(174,Pick("Частота записи, Гц","Recording rate, Hz"));
+            Toggle(66,Pick("Записывать новые рейды","Record new raids"),settings.Record);
+            string keys=$"{settings.ShortKey.Value} / {settings.LongKey.Value} / {settings.RecordKey.Value}".Replace("Keypad","Num").Replace("Alpha","");
+            Toggle(111,Pick("Только клипы  ","Clips only  ")+keys,settings.ClipsOnly);
+            Toggle(156,Pick("Панель клипов в рейде","Clip widget in raid"),settings.ClipWidget);
+            Caption(204,Pick("Частота записи, Гц","Recording rate, Hz"));
             for(int i=0;i<3;i++)
             {
                 int rate=i==0 ? 20 : i==1 ? 30 : 60;
-                if(Key(right-182+i*62,174,58,rate.ToString(),settings.Hz.Value==rate ? Surface.Solid : Surface.Card))
+                if(Key(right-182+i*62,204,58,rate.ToString(),settings.Hz.Value==rate ? Surface.Solid : Surface.Card))
                     settings.Hz.Value=rate;
             }
-            Fill(new Rect(x+left,y+236,Width-2*left,1),Line);
-            Toggle(256,Pick("Автоочистка","Auto cleanup"),settings.AutoClean);
-            Stepper(309,Pick("Лимит записей","Recording limit"),settings.Limit,1,ReplaySettings.MaxLimit,1,false);
+            Fill(new Rect(x+left,y+254,Width-2*left,1),Line);
+            Toggle(264,Pick("Автоочистка","Auto cleanup"),settings.AutoClean);
+            Stepper(312,Pick("Лимит записей","Recording limit"),settings.Limit,1,ReplaySettings.MaxLimit,1,false);
             int excess=Math.Max(0,count-starred-settings.Limit.Value+1);
             string hint=Pick("Избранное не входит в лимит. ","Favorites do not count toward the limit. ");
             if(!settings.AutoClean.Value)
