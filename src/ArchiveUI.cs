@@ -12,7 +12,7 @@ namespace RaidReplay
     {
         readonly Func<Library> storage;
         Library library;
-        readonly Action<RaidInfo, int> play;
+        readonly Action<RaidInfo, int, bool> play;
         readonly ReplaySettings settings;
         readonly MenuButton menu;
         readonly string versionLabel = $"SPT {Plugin.Log.SptVersion}    |    RAID REPLAY {Plugin.Version}";
@@ -33,7 +33,7 @@ namespace RaidReplay
 
         public bool Open { get; private set; }
 
-        public ArchiveUI(Func<Library> storage, Action<RaidInfo, int> play, ReplaySettings settings)
+        public ArchiveUI(Func<Library> storage, Action<RaidInfo, int, bool> play, ReplaySettings settings)
         {
             this.storage = storage;
             this.play = play;
@@ -355,6 +355,7 @@ namespace RaidReplay
             if (Section(0, Glyph.Archive, Language.Pick("АРХИВ РЕЙДОВ", "RAID ARCHIVE"), !settingsOpen && page == Page.History)) SelectPage(Page.History);
             if (Section(1, Glyph.Person, Language.Pick("СНАРЯЖЕНИЕ", "GEAR"), !settingsOpen && page == Page.Gear)) SelectPage(Page.Gear);
             if (Section(2, Glyph.Aperture, Language.Pick("ПОПАДАНИЯ 3D", "3D HITS"), !settingsOpen && page == Page.Hits)) SelectPage(Page.Hits);
+            if (Section(3, Glyph.Camera, "FilmMaker", false) && !tabs.Active) Watch(selected, -1, true);
             var back = new Rect(width - 193, 0, 142, 50);
             var backColor = Hot(back) ? Gold : White;
             Icon(Glyph.Back, back.x + 7, back.center.y, 23, backColor);
@@ -362,7 +363,7 @@ namespace RaidReplay
             if (Clicked(back)) Back();
             if (page == Page.Hits && !settingsOpen && selected != null)
             {
-                Label(753, 0, width-1145, 50, MapName(Location(selected))+"    /    "+Ended(selected),
+                Label(978, 0, width-1356, 50, MapName(Location(selected))+"    /    "+Ended(selected),
                     17, Sand, false, TextAnchor.MiddleCenter);
                 if (Button(new Rect(width-368, 6, 159, 38), Glyph.Play, Language.Pick("СМОТРЕТЬ","WATCH"), Surface.Solid))
                 {
@@ -442,6 +443,11 @@ namespace RaidReplay
                 Box(star, Surface.Tag);
                 Icon(Glyph.Star, star.x+6, star.center.y, 23, Hot(star) ? White : raid.Favorite ? Gold : Muted);
                 if (Clicked(star)) toggle = raid;
+                if (raid.HasFilm)
+                {
+                    Box(new Rect(115, y+10, 35, 35), Surface.Tag);
+                    Icon(Glyph.Camera, 121, y+27, 23, Gold);
+                }
                 Label(170, row.center.y-30, w-370, 32, MapName(Location(raid)), 19, active ? Ink : White, true);
                 Label(170, row.center.y+3, w-370, 27, Ended(raid), 15, active ? Ink : Muted);
                 Label(w-195, y, 104, row.height, Clock(raid.Duration), raid.Duration >= 3600 ? 18 : 22, active ? Ink : Muted, false, TextAnchor.MiddleCenter);
@@ -569,7 +575,8 @@ namespace RaidReplay
                     ? Language.Pick("Записей в этом профиле  ·  ", "Recordings in this profile  ·  ") + targets.Length
                     : MapName(Location(targets[0])) + "     /     " + Ended(targets[0]), 19, Sand, true);
                 Label(x + 30, y + 119, 530, 55, bulk
-                    ? Language.Pick("Будут удалены и избранные рейды. Отменить удаление нельзя.", "Favorites will also be deleted. This cannot be undone.")
+                    ? Language.Pick("Включая избранное и проекты FilmMaker. Отменить удаление нельзя.", "Includes favorites and FilmMaker projects. This cannot be undone.")
+                    : targets[0].HasFilm ? Language.Pick("Проект FilmMaker тоже будет удалён. Готовые видео останутся.", "This also deletes the FilmMaker project. Exported videos are kept.")
                     : Language.Pick("Восстановить запись после удаления не получится.", "Deleted recordings cannot be recovered."),
                     17, Muted, false, TextAnchor.UpperLeft, true);
                 if (Button(new Rect(x + 212, y + 196, 166, 44), Glyph.None, Language.Pick("Отмена    Esc", "Cancel    Esc"))) pendingDelete = null;

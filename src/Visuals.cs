@@ -17,7 +17,7 @@ namespace RaidReplay
         // PlayerBones' serialized references differ between MenuPlayer, Player and
         // PlayerSimple. All three share these actual named transforms in EFT 48982.
         static readonly string[] Names=BodyNames();
-        internal const int Weapon=29, Fingers=30, WeaponMesh=60, Prop=70;
+        internal const int Weapon=29, Fingers=30, WeaponMesh=FilmRig.Mesh, Prop=FilmRig.Prop;
         // Indices 0..60 are part of the existing tape format.
         internal static readonly ECharacterWeaponBones[] Links={
             ECharacterWeaponBones.Weapon_root_anim, ECharacterWeaponBones.weapon,
@@ -114,21 +114,10 @@ namespace RaidReplay
             file=new BinaryWriter(File.Create(Path.Combine(dir,"models.rr")));
             file.Write(Codec.Magic);
         }
-        readonly Dictionary<Animator,AnimatorCullingMode> originalModes=new Dictionary<Animator,AnimatorCullingMode>();
-        void KeepPoseActive(Player player)
-        {
-            foreach(var anim in player.GetComponentsInChildren<Animator>(true))
-            {
-                if(!anim || anim.cullingMode==AnimatorCullingMode.AlwaysAnimate)continue;
-                if(!originalModes.ContainsKey(anim))originalModes.Add(anim,anim.cullingMode);
-                anim.cullingMode=AnimatorCullingMode.AlwaysAnimate;
-            }
-        }
         public void Add(int actor,Player player)
         {
             try
             {
-                if(Plugin.Distant.Value) KeepPoseActive(player);
                 var hands=player.HandsController;
                 var links=hands?.HandsHierarchy;
                 var root=links ? links.GetTransformOutOfRangeSafe(ECharacterWeaponBones.Weapon_root) : null;
@@ -202,6 +191,20 @@ namespace RaidReplay
         {
             if(current.TryGetValue(p.Actor,out var model)) p.ModelId=model;
             if(!rigs.TryGetValue(p.Actor,out var bones)) return;
+            if(p.Motion is { } motion)
+            {
+                // Only rigid anchors for the FilmMaker mount and temporary
+                // prop are needed. EFT's controller will pose the skeleton.
+                ItemAnchor? At(int index)
+                {
+                    if(index>=bones.Length || !bones[index])return null;
+                    bones[index].GetPositionAndRotation(out var pos,out var rot);
+                    return (pos-p.Position).sqrMagnitude is >.000001f and <16f ? new ItemAnchor(pos,rot) : null;
+                }
+                motion.Weapon=At(Rig.WeaponMesh);
+                motion.Prop=At(Rig.Prop);
+                return;
+            }
             p.BonePositions=new Vector3[bones.Length]; p.BoneRotations=new Quaternion[bones.Length];
             var fingerMarker=p.Position+Vector3.up;
             for(int k=0;k<bones.Length;k++)
@@ -217,31 +220,18 @@ namespace RaidReplay
                 else bone.GetPositionAndRotation(out p.BonePositions[k],out p.BoneRotations[k]);
             }
         }
-        public void Dispose()
-        {
-            try { file.Dispose(); }
-            finally
-            {
-                foreach(var pair in originalModes)
-                {
-                    try
-                    {
-                        if(pair.Key && pair.Key.cullingMode==AnimatorCullingMode.AlwaysAnimate)
-                            pair.Key.cullingMode=pair.Value;
-                    }
-                    catch(Exception ex){Plugin.Log.LogWarning("Восстановление анимации", ex);}
-                }
-                originalModes.Clear();
-            }
-        }
+        public void Dispose()=>file.Dispose();
     }
 
     internal sealed class ModelIndex : IDisposable
     {
         readonly Dictionary<int,long> offsets=new Dictionary<int,long>();
         readonly BinaryReader reader;
-        public ModelIndex(string dir)
+        readonly Dictionary<int,string> handProps;
+        readonly Dictionary<string,ThrowWeapTemplate> grenades=new(StringComparer.OrdinalIgnoreCase);
+        public ModelIndex(string dir,RaidInfo info=null)
         {
+            handProps=info?.HandProps;
             reader=new BinaryReader(File.OpenRead(Path.Combine(dir,"models.rr")));
             try
             {
@@ -258,6 +248,38 @@ namespace RaidReplay
                 }
             }
             catch{Dispose();throw;}
+            // Resolve the catalog while loading the replay, before the first throw.
+            if(handProps?.Count>0)
+            {
+                try { IndexGrenades(); }
+                catch(Exception e){Plugin.Log.LogWarning("Каталог гранат EFT",e);}
+            }
+        }
+        void IndexGrenades()
+        {
+            var catalog=Comfort.Common.Singleton<ItemFactory>.Instance.ItemTemplates;
+            foreach(var pair in catalog)
+            {
+                var template=pair.Value?.TryCast<ThrowWeapTemplate>();
+                if(template==null)continue;
+                string path=template.Prefab?.path;
+                if(!string.IsNullOrEmpty(path))grenades.TryAdd(path,template);
+                string use=template.UsePrefab?.path;
+                if(!string.IsNullOrEmpty(use))grenades.TryAdd(use,template);
+            }
+        }
+        internal ThrowWeap Grenade(int model)
+        {
+            if(handProps==null || !handProps.TryGetValue(model,out string path) || !GrenadeTape.Allowed(path))return null;
+            try
+            {
+                // This visual item lives only in the detached model. A replay
+                // stores a bundle name, never a reference to the real inventory.
+                if(grenades.TryGetValue(path,out var template))
+                    return new ThrowWeap(Guid.NewGuid().ToString("N")[..24],template);
+            }
+            catch(Exception e){Plugin.Log.LogWarning("Предмет для анимации гранаты",e);}
+            return null;
         }
         readonly Dictionary<int,(int slot,string look)> looks=new();
         // Different snapshot IDs (including a changed stack or a fresh item ID)
@@ -314,10 +336,10 @@ namespace RaidReplay
         public void Dispose()=>reader.Dispose();
     }
 
-    internal sealed class Preview : IDisposable
+    internal sealed partial class Preview : IDisposable
     {
         // Only affect this loader's own detached visual. No active inventory is ever supplied.
-        static readonly Dictionary<PlayerVisualRepresentation,int> selection=new Dictionary<PlayerVisualRepresentation,int>();
+        static readonly Dictionary<PlayerVisualRepresentation,Item> selection=new();
         public static void Install(Harmony harmony)
         {
             var method=AccessTools.Method(typeof(PlayerModelLoader),"GetItemInHands");
@@ -334,8 +356,7 @@ namespace RaidReplay
         }
         static void Selected(PlayerVisualRepresentation __0, ref Item __result)
         {
-            if(__0!=null && selection.TryGetValue(__0,out int slot))
-                __result=slot<0 ? null : __0.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
+            if(__0!=null && selection.TryGetValue(__0,out var item))__result=item;
         }
         readonly Il2CppSystem.Threading.CancellationTokenSource cancellation=new();
         readonly PlayerModelLoader loader=new PlayerModelLoader();
@@ -391,7 +412,8 @@ namespace RaidReplay
         }
         Pose from,to;
         float blend;
-        bool firearm,gripWarning;
+        bool firearm,throwable,gripWarning;
+        internal bool HasGrenade=>throwable && !stowed && !switchFailed && !itemFailed;
         Transform head;
         Renderer[] renderers;
         LODGroup[] actorLods;
@@ -406,6 +428,7 @@ namespace RaidReplay
         public bool IsLoading=>!finished;
         public Transform Weapon=>weapon;
         public bool Armed=>!stowed && !switchFailed && firearm;
+
         internal ShotAudio Audio {get;private set;}=new();
         PlayerVisualRepresentation outfit;
         int heldSlot=-1;
@@ -423,15 +446,17 @@ namespace RaidReplay
             try
             {
                 visual=index.Read(Id,out var slot);
-                selection.Add(visual,slot);
+                var selected=slot>=0 ? visual.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem :
+                    inspect || portrait || hitView ? null : index.Grenade(Id);
+                selection.Add(visual,selected);
                 await GameThread.Wait(loader.Load(visual,null,.02f,ThirdPersonCustomizationFilter.Default,null,cancellation.Token,
                     Vector3.zero,parent,layer,portrait,null,false,true));
                 if(closed || !parent) return;
                 var poser=loader.ModelPlayerPoser;
                 if(!poser || !loader.PlayerBody) throw new InvalidDataException(Language.Pick("Не загружена фигура.", "Character model failed to load."));
                 body=loader.PlayerBody.transform;
-                if(hitView && poser.BottomShadow)poser.BottomShadow.SetActive(false);
-                // The archive uses the game's own idle stance. Only playback overrides the skeleton.
+                origin=new ReplayOrigin(body);
+                // Portraits keep the original menu controller.
                 if (portrait)
                 {
                     var item=slot<0 ? null : visual.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
@@ -558,6 +583,12 @@ namespace RaidReplay
             Task audio=Task.CompletedTask;
             heldSlot=slot;
             var poser=loader.ModelPlayerPoser;
+            var shadow=poser.BottomShadow;
+            if(shadow && shadow.activeSelf)
+            {
+                shadow.SetActive(false);
+                restore.Add(()=>{if(shadow)shadow.SetActive(true);});
+            }
             bool enabled=poser.enabled;
             restore.Add(()=>{if(poser) poser.enabled=enabled;});
             poser.enabled=false;
@@ -565,6 +596,11 @@ namespace RaidReplay
                 if(animator.enabled){animator.enabled=false;restore.Add(()=>{if(animator) animator.enabled=true;});}
             var prefab=loader._weaponPrefab;
             if(prefab)weapon=prefab.transform;
+            if(!inspect && prefab && prefab.TryCast<GrenadePrefab>() is { } grenade)
+            {
+                throwable=true;
+                BindThrowingParts(grenade);
+            }
             if(!inspect && prefab && slot>=0)
             {
                 var held=outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
@@ -591,7 +627,7 @@ namespace RaidReplay
                     restore.Add(ResetWeaponPose);
                     playerBones=pb;
                     nativePoser=poser;
-                    if(firearm && (!targets[0] || !targets[1] || !poser._initialized ||
+                    if((firearm || throwable) && (!targets[0] || !targets[1] || !poser._initialized ||
                         poser.Limbs==null || poser.Limbs.Length<2 || poser._weaponAnimator==null))
                     {
                         gripWarning=true;
@@ -633,7 +669,10 @@ namespace RaidReplay
 
         void ClearBindings()
         {
+            StopAnimation();
+            bodyFailed=itemFailed=reloadReported=false;
             Tactical(null,null);
+            ClearMuzzle();
             for(int i=restore.Count-1;i>=0;i--)restore[i]();
             restore.Clear();
             armChain.Clear();
@@ -643,7 +682,9 @@ namespace RaidReplay
             weapon=weaponRoot=null;
             targets=null;
             nativePoser=null;
-            hiddenHead=gripWarning=firearm=reported=false;
+            playerBones=null;
+            hiddenHead=gripWarning=firearm=throwable=reported=false;
+            throwingParts.Clear();
         }
 
         bool stowed;
@@ -656,14 +697,15 @@ namespace RaidReplay
                 var next=index.Look(id);
                 if(index.Look(Id).look!=next.look)return false;
                 int slot=next.slot;
-                var item=slot<0 ? null : outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
+                var item=slot<0 ? index.Grenade(id) : outfit.Equipment.GetSlot((EquipmentSlot)slot)?.ContainedItem;
                 if(item==null)slot=-1;
                 var state=loader.PlayerBody._itemInHands;
-                if(slot<0 || slot==heldSlot)
+                if(item==null || (slot>=0 && slot==heldSlot))
                 {
                     bool hide=slot<0;
                     if(weapon && stowed!=hide)
                     {
+                        StopAnimation();
                         if(state!=null)state.Value=item;
                         weapon.gameObject.SetActive(!hide);
                         stowed=hide;
@@ -717,7 +759,7 @@ namespace RaidReplay
             {
                 foreach(var r in renderers)
                 {
-                    if(!r || !(r.TryCast<SkinnedMeshRenderer>() || r.TryCast<MeshRenderer>()))continue;
+                    if(!r || r.name=="MuzzleJetCombinedMesh" || !(r.TryCast<SkinnedMeshRenderer>() || r.TryCast<MeshRenderer>()))continue;
                     var original=r.sharedMaterials;
                     var mats=new Material[original.Length];
                     var simple=weapon && r.transform.IsChildOf(weapon) ? rifle : side;
@@ -727,16 +769,20 @@ namespace RaidReplay
                 }
             }
         }
-        public void Place(Pose a,Pose b,float t,bool firstPerson)
+        void SetRoot(Pose a,Pose b,float t,bool firstPerson)
         {
-            if(!Ready || !body) return;
             if(!body.gameObject.activeSelf) body.gameObject.SetActive(true);
             if(firstPerson!=hiddenHead)
             {
                 hiddenHead=firstPerson;
                 foreach(var r in headRenderers) if(r) r.forceRenderingOff=firstPerson;
             }
-            body.SetPositionAndRotation(Vector3.Lerp(a.Position,b.Position,t),Quaternion.Slerp(a.Rotation,b.Rotation,t));
+            origin.Place(Vector3.Lerp(a.Position,b.Position,t),Quaternion.Slerp(a.Rotation,b.Rotation,t));
+        }
+        public void Place(Pose a,Pose b,float t,bool firstPerson)
+        {
+            if(!Ready || !body) return;
+            SetRoot(a,b,t,firstPerson);
             if(a.ModelId!=b.ModelId || t==0)b=a;
             RestoreArmLengths();
             int n=Math.Min(bones.Length,Math.Min(a.BonePositions.Length,b.BonePositions.Length));
@@ -800,6 +846,7 @@ namespace RaidReplay
                 string Error(int side)
                 {
                     var solver=nativePoser.Limbs[side].solver;
+                    if(solver.IKPositionWeight<=0)return "IK отключена";
                     var gap=Vector3.Distance(solver.bone3.transform.position,solver.IKPosition);
                     float forearm=Vector3.Distance(solver.bone2.transform.position,solver.bone3.transform.position);
                     return $"{gap*100:F1} см (вес {solver.IKPositionWeight:F2}, предплечье {forearm*100:F1} см)";

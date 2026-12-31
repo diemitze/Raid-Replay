@@ -75,7 +75,7 @@ namespace RaidReplay
             pose = selected.Pose ?? Recorded(selected.Victim);
             if (pose == null) throw new InvalidOperationException("Нет позы персонажа");
             int shooter = HitTape.ShooterIndex(raid, selected);
-            other = shooter == pose.Actor ? null : Recorded(shooter);
+            other = shooter == pose.Actor ? null : selected.ShooterPose ?? Recorded(shooter);
             fog = HitFog.Between(pose.Position, other?.Position);
             ConfigureCamera();
             if (loading == null && map.Busy && !map.Covers(center, fog.Range))

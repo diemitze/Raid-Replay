@@ -10,7 +10,7 @@ using System.Text.Json;
 namespace RaidReplay
 {
     // One seekable chunk per second. No UnityEngine.Object or EFT reference crosses the worker boundary.
-    internal static class Codec
+    internal static partial class Codec
     {
         public const int Magic = 0x31505252;
         public static void Put(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
@@ -52,6 +52,7 @@ namespace RaidReplay
                 w.Write((ushort)Count(p.Actor,4095)); w.Write(p.Alive); w.Write(p.ModelId);
                 Put(w,p.Position); Put(w,p.Rotation); Rel(w,p.Eye,p.Position); Put(w,p.Look);
                 w.Write(Pack(p.Fov*100));
+                if(p.Motion!=null) { WriteMotion(w,p); continue; }
                 int j = Count(p.Joints?.Length ?? 0,64);
                 // Optional six-byte tail in the counted joint array. 1.0.0 skips it as
                 // an unused 19th point, so a rollback can still play a new recording.
@@ -69,7 +70,7 @@ namespace RaidReplay
                 for(int i=0;i<n;i++) { Rel(w,p.BonePositions[i],p.Position); Put(w,p.BoneRotations[i]); }
             }
         }
-        public static Frame Decode(BinaryReader r,bool deathsOnly=false,MotionIndex motion=null)
+        public static Frame Decode(BinaryReader r,bool deathsOnly=false,bool compact=false)
         {
             var f=new Frame{Time=Number(r)};
             int count=Count(r.ReadUInt16(),512);
@@ -82,34 +83,15 @@ namespace RaidReplay
                 {
                     // Absolute position, rotation, relative eye, look, FOV; then joints and bones.
                     var stream=r.BaseStream;
-                    long start=stream.Position;
                     stream.Position+=12+8+6+8+2;
-                    int joints=Count(r.ReadByte() & 127,64);
-                    stream.Position+=6*joints;
-                    int bones=Count(r.ReadByte(),96);
-                    long rig=stream.Position;
-                    stream.Position+=14*bones;
-                    if(stream.Position>stream.Length) throw new EndOfStreamException();
-                    if(motion!=null && actor!=motion.LocalActor && bones>=29 && modelId>=0)
+                    int joints=r.ReadByte() & 127;
+                    if(compact && joints==MotionTag) stream.Position=MotionEnd(r);
+                    else
                     {
-                        // Sample only the movement state and six points for the background scan.
-                        stream.Position=start;
-                        var root=Get(r);
-                        var facing=Rotation(r);
-                        float stance=-1;
-                        int state=0;
-                        if(joints==19)
-                        {
-                            stream.Position=rig-7;
-                            if(r.ReadInt16()==0x5252)
-                            {
-                                stance=Math.Clamp(r.ReadInt16()*.001f,0,1);
-                                state=r.ReadInt16();
-                            }
-                        }
-                        Vector3 Point(int index) { stream.Position=rig+14*index; return Rel(r,default); }
-                        motion.Add(actor,modelId,f.Time,root,facing,stance,state,Point(0),Point(6),Point(15),Point(16),Point(26),Point(27));
-                        stream.Position=rig+14*bones;
+                        stream.Position+=6*Count(joints,64);
+                        int bones=Count(r.ReadByte(),96);
+                        stream.Position+=14*bones;
+                        if(stream.Position>stream.Length) throw new EndOfStreamException();
                     }
                     continue;
                 }
@@ -117,6 +99,12 @@ namespace RaidReplay
                 p.Position=Get(r); p.Rotation=Rotation(r); p.Eye=Rel(r,p.Position); p.Look=Rotation(r);
                 p.Fov=r.ReadInt16()*.01f;
                 int flags=r.ReadByte(); p.HandsBusy=(flags & 128)!=0;
+                if(compact && (flags&127)==MotionTag)
+                {
+                    ReadMotion(r,p);
+                    f.Poses.Add(p);
+                    continue;
+                }
                 int j=Count(flags & 127,64);
                 if(j==19)
                 {
@@ -149,7 +137,7 @@ namespace RaidReplay
         readonly Action<string> warn;
         readonly Action<string, Exception> report;
         const string Meta="raid.json", Star="favorite.rr";
-        static readonly HashSet<string> RecordingFiles=new(StringComparer.OrdinalIgnoreCase){"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",HitTape.FileName,Meta,Star};
+        static readonly HashSet<string> RecordingFiles=new(StringComparer.OrdinalIgnoreCase){"frames.rr","shots.rr","models.rr","effects.rr","doors.rr","grenades.rr",HitTape.FileName,"lighting.rr",FilmProject.FileName,Meta,Star};
         internal static readonly JsonSerializerOptions Settings=new JsonSerializerOptions
         {
             MaxDepth=48, IncludeFields=true
@@ -183,12 +171,13 @@ namespace RaidReplay
                     if(!file.Exists){incomplete++;continue;}
                     if(file.Length>16*1024*1024 || (file.Attributes&FileAttributes.ReparsePoint)!=0){rejected++;continue;}
                     var data=JsonSerializer.Deserialize<RaidInfo>(File.ReadAllText(file.FullName),Settings);
-                    if(data==null || data.Version!=1 || Folder(data)!=dir || data.Actors==null || data.Actors.Count>4096 ||
+                    if(data==null || data.Version is not (1 or 2) || Folder(data)!=dir || data.Actors==null || data.Actors.Count>4096 ||
                        data.LocalActor<0 || data.LocalActor>=data.Actors.Count || data.Actors[data.LocalActor]==null || !(data.Duration>=0 && data.Duration<86400) ||
                        data.Equipment==null || data.Kills==null || data.Map==null || data.Result==null){rejected++;continue;}
                     data.Kills.RemoveAll(k => k == null || !(k.Time >= 0 && k.Time < 86400));
                     data.Kills.Sort((a, b) => a.Time.CompareTo(b.Time));
                     data.Favorite=IsFavorite(dir);
+                    data.HasFilm=File.Exists(Path.Combine(dir,FilmProject.FileName));
                     items.Add(data);
                 }
                 catch(Exception e){report?.Invoke("Archive metadata skipped",e);warn("Пропуск записи "+Path.GetFileName(dir)+": "+e.Message);}
@@ -218,11 +207,12 @@ namespace RaidReplay
         {
             if(limit<=0)return 0;
             var items=All();
-            items.RemoveAll(item=>item.Favorite);
+            items.RemoveAll(item=>item.Favorite || item.HasFilm);
             int removed=0;
             for(int i=items.Count-1;i>=limit-1;i--)
             {
-                if(IsFavorite(Folder(items[i])))continue;
+                string folder=Folder(items[i]);
+                if(IsFavorite(folder) || File.Exists(Path.Combine(folder,FilmProject.FileName)))continue;
                 Delete(items[i]);
                 removed++;
             }
@@ -281,6 +271,7 @@ namespace RaidReplay
                     w.Write((ushort)Codec.Count(shot.Points.Length,256));
                     foreach(var v in shot.Points) Codec.Put(w,v);
                 }
+                BallisticEvents.Write(w,info.Shots);
             }
             string part=Path.Combine(dir,"raid.part");
             File.WriteAllText(part,JsonSerializer.Serialize(info,Settings));
@@ -297,8 +288,10 @@ namespace RaidReplay
                 {
                     var s=new Shot{Actor=r.ReadInt32(),Time=r.ReadSingle(),Points=new Vector3[Codec.Count(r.ReadUInt16(),256)]};
                     for(int j=0;j<s.Points.Length;j++) s.Points[j]=Codec.Get(r);
-                    if(s.Points.Length>=2 && s.Time>=0 && s.Time<=data.Duration+1) shots.Add(s);
+                    shots.Add(s);
                 }
+                BallisticEvents.Read(r,shots);
+                shots.RemoveAll(s=>s.Points.Length<2 || !(s.Time>=0 && s.Time<=data.Duration+1));
             }
             shots.Sort((a,b)=>a.Time.CompareTo(b.Time));
             return shots;
@@ -342,7 +335,7 @@ namespace RaidReplay
                 using(var memory=new MemoryStream())
                 using(var block=new BinaryWriter(memory))
                 {
-                    tape.Write(Codec.Magic);
+                    tape.Write(Codec.MotionMagic);
                     float start=0, check=0;
                     int count=0;
                     void Flush()
@@ -416,13 +409,19 @@ namespace RaidReplay
         readonly BinaryReader reader;
         int cached=-1, nextId=-1;
         Frame[] block, next;
+        int previousId=-1;
+        Frame[] previous;
+        int sampleIndex;
+        readonly bool compact;
         public TapeReader(string dir)
         {
             reader=new BinaryReader(File.OpenRead(Path.Combine(dir,"frames.rr")));
             try
             {
                 var stream=reader.BaseStream;
-                if(reader.ReadInt32()!=Codec.Magic) throw new InvalidDataException(Language.Pick("Неизвестный формат записи.", "Unknown recording format."));
+                int magic=reader.ReadInt32();
+                compact=magic==Codec.MotionMagic;
+                if(!compact && magic!=Codec.Magic) throw new InvalidDataException(Language.Pick("Неизвестный формат записи.", "Unknown recording format."));
                 while(stream.Position<stream.Length)
                 {
                     var c=new Chunk{Start=reader.ReadSingle(),Frames=Codec.Count(reader.ReadInt32(),90),
@@ -436,16 +435,8 @@ namespace RaidReplay
             }
             catch { Dispose(); throw; }
         }
-        internal MotionIndex Motion;
-        Frame[] Read(int i)
-        {
-            var frames=DecodeChunk(i,false);
-            if(Motion!=null)
-                foreach(var frame in frames)
-                    foreach(var pose in frame.Poses)Motion.Apply(frame.Time,pose);
-            return frames;
-        }
-        Frame[] DecodeChunk(int i,bool deathsOnly,MotionIndex motion=null)
+        Frame[] Read(int i)=>DecodeChunk(i,false);
+        Frame[] DecodeChunk(int i,bool deathsOnly)
         {
             var c=index[i];
             reader.BaseStream.Position=c.Offset;
@@ -464,23 +455,23 @@ namespace RaidReplay
             {
                 for(int k=0;k<frames.Length;k++)
                 {
-                    frames[k]=Codec.Decode(r,deathsOnly,motion);
+                    frames[k]=Codec.Decode(r,deathsOnly,compact);
                     if(k==0 ? frames[k].Time!=c.Start : frames[k].Time<=frames[k-1].Time) throw new InvalidDataException(Language.Pick("Неверное время кадра.", "Invalid frame time."));
                 }
+                if(r.BaseStream.Position!=r.BaseStream.Length)throw new InvalidDataException("Unexpected frame data");
             }
             return frames;
         }
-        public static BodyTimeline ReadDeaths(string directory,CancellationToken cancel,MotionIndex motion=null)
+        public static BodyTimeline ReadDeaths(string directory,CancellationToken cancel)
         {
             var result=new BodyTimeline();
             using var tape=new TapeReader(directory);
             for(int i=0;i<tape.index.Count;i++)
             {
                 cancel.ThrowIfCancellationRequested();
-                foreach(var frame in tape.DecodeChunk(i,true,motion))
+                foreach(var frame in tape.DecodeChunk(i,true))
                     foreach(var pose in frame.Poses) result.Add(frame.Time,pose);
             }
-            motion?.Finish();
             return result;
         }
         public void Seek(float time,out Frame a,out Frame b,out float alpha)
@@ -489,11 +480,16 @@ namespace RaidReplay
             while(lo+1<hi) { int mid=(lo+hi)/2; if(index[mid].Start<=time) lo=mid; else hi=mid; }
             if(cached!=lo)
             {
-                block=nextId==lo ? next : Read(lo); cached=lo;
+                var selected=nextId==lo ? next : previousId==lo ? previous : Read(lo);
+                previous=block;
+                previousId=cached;
+                block=selected;
+                cached=lo;
                 next=null; nextId=-1;
             }
             int j=0;
             while(j+1<block.Length && block[j+1].Time<=time) j++;
+            sampleIndex=j;
             a=block[j]; b=a;
             if(j+1<block.Length) b=block[j+1];
             else if(lo+1<index.Count)
@@ -503,6 +499,39 @@ namespace RaidReplay
             }
             alpha=b.Time>a.Time ? Math.Min(1,Math.Max(0,(time-a.Time)/(b.Time-a.Time))) : 0;
         }
+        // Iterate in reverse from the frame selected by Seek. For a cut, stop
+        // at the last idle before the action. Never cross an equipment change.
+        // Bound the work on damaged tapes and items without an idle state.
+        internal void MotionHistory(Pose actor,float since,bool cut,List<MotionSample> samples,bool hands)
+        {
+            samples.Clear();
+            // Give the body controller a short run-up to blend into the
+            // current stance and gait without choosing a clip for it.
+            float start=cut ? block[sampleIndex].Time-(hands ? 15f:.35f) : since;
+            for(int i=cached;i>=0;i--)
+            {
+                if(i==cached-1 && i!=previousId)
+                {
+                    previous=Read(i);
+                    previousId=i;
+                }
+                var frames=i==cached ? block : i==previousId ? previous : Read(i);
+                for(int j=i==cached ? sampleIndex : frames.Length-1;j>=0;j--)
+                {
+                    var frame=frames[j];
+                    if(frame.Time<=start)return;
+                    Pose match=null;
+                    foreach(var pose in frame.Poses)
+                        if(pose.Actor==actor.Actor){match=pose;break;}
+                    if(match?.Alive!=true || match.Motion is not {Commands:true} motion)return;
+                    if(hands && (match.ModelId!=actor.ModelId || motion.Hands==null))return;
+                    samples.Add(new MotionSample(frame.Time,motion));
+                    if(cut && hands && motion.HandsIdle)return;
+                }
+                if(frames[0].Time<=start || samples.Count>=900)return;
+            }
+        }
+
         public void Dispose()=>reader.Dispose();
     }
 }

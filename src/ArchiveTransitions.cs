@@ -84,10 +84,10 @@ namespace RaidReplay
             }
         }
 
-        void Watch(RaidInfo raid, int kill)
+        void Watch(RaidInfo raid, int kill, bool film = false)
         {
             if (Switching) return;
-            pendingWatch = () => play(raid, kill);
+            pendingWatch = () => play(raid, kill, film);
             screenFade.Cover();
         }
 

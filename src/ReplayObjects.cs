@@ -36,7 +36,7 @@ namespace RaidReplay
         }
     }
 
-    internal sealed class ReplayObjects : IDisposable
+    internal sealed partial class ReplayObjects : IDisposable
     {
         const string EffectsKey="assets/systems/effects/particlesystems/effects.bundle";
         const string AudioKey="assets/content/audio/weapons/grenade.bundle";
@@ -44,6 +44,7 @@ namespace RaidReplay
         readonly WorldGraphics world;
         readonly RaidInfo info;
         readonly GrenadeTape tape;
+        readonly Dictionary<int,float> releases=new();
         readonly Task loading;
         readonly Dictionary<string,Renderer> held=new(),thrown=new();
         readonly Dictionary<string,AudioClip> audio=new(StringComparer.OrdinalIgnoreCase);
@@ -64,18 +65,32 @@ namespace RaidReplay
             if(reported.Add(issue))Plugin.Log.LogWarning("Предметы повтора • "+issue, cause);
         }
 
-        public ReplayObjects(string folder,RaidInfo info,WorldGraphics world)
+        public ReplayObjects(string folder,RaidInfo info,WorldGraphics world,TapeReader frames,List<Shot> shots)
         {
             this.world=world; this.info=info;
+            impacts=BallisticEvents.Impacts(shots);
+            hasShots=shots.Count!=0;
             try{tape=GrenadeTape.Load(folder);}
             catch(Exception e){Warn("нет траекторий гранат",e);tape=new();}
+            if(info.HandProps?.Count>0)
+            {
+                foreach(var flight in tape.Flights)
+                {
+                    frames.Seek(flight.Start,out var frame,out _,out _);
+                    int model=flight.ReleasedModel(frame,info.HandProps);
+                    if(model>=0)releases.TryAdd(model,flight.Start);
+                }
+            }
             loading=Load();
         }
+        internal bool Released(Pose actor,float time)=>
+            releases.TryGetValue(actor.ModelId,out float start) && time>=start;
         async Task Load()
         {
             try
             {
                 var keys=new HashSet<string>();
+                if(hasShots)keys.Add(EffectsKey);
                 void Include(string path)
                 {
                     if(keys.Count<128 && GrenadeTape.Allowed(path))keys.Add(path);
@@ -114,6 +129,7 @@ namespace RaidReplay
                     }
                     catch(Exception e){Warn("ресурсы предмета",e);}
                 }
+                if(hasShots)Plugin.Log.Note($"Shot FX | materials={surfaces.Count} impacts={impacts.Count}");
                 if(tape.Flights.Count>0)
                 {
                     foreach(var c in Resources.FindObjectsOfTypeAll<AudioClip>())
@@ -146,8 +162,11 @@ namespace RaidReplay
 
         void ReadEffects(GameObject root)
         {
+            if(!root.name.Equals("Effects",StringComparison.OrdinalIgnoreCase))return;
             var set=root.GetComponent<EffectSet>();
-            if(!set || !root.name.Equals("Effects",StringComparison.OrdinalIgnoreCase))return;
+            if(!set)return;
+            if(hasShots && set.EffectsArray!=null)ReadShotEffects(set);
+            if(tape.Flights.Count==0)return;
             foreach(var child in root.GetComponentsInChildren<ParticleSystem>(true))
             {
                 if(child.name=="Effect Grenade Expl New (1)")fragEffect=child.gameObject;
@@ -246,15 +265,20 @@ namespace RaidReplay
             {
                 if(a.ModelId!=b.ModelId)b=a;
                 int index=Rig.Prop;
-                if(!Has(a,index))index=Has(a,Rig.WeaponMesh)?Rig.WeaponMesh:Rig.Weapon;
-                if(!Has(a,index))return;
-                if(!Has(b,index))b=a;
-                Draw(renderer,Vector3.Lerp(a.BonePositions[index],b.BonePositions[index],alpha),
-                    Quaternion.Slerp(a.BoneRotations[index],b.BoneRotations[index],alpha));
+                if(!a.Anchor(index,out var from))
+                {
+                    index=Rig.WeaponMesh;
+                    if(!a.Anchor(index,out from))
+                    {
+                        index=Rig.Weapon;
+                        if(!a.Anchor(index,out from))return;
+                    }
+                }
+                if(!b.Anchor(index,out var to))to=from;
+                Draw(renderer,Vector3.Lerp(from.Position,to.Position,alpha),
+                    Quaternion.Slerp(from.Rotation,to.Rotation,alpha));
             }
             catch(Exception e){Warn("предмет в руках "+actor,e);}
-            static bool Has(Pose p,int i)=>p.BonePositions.Length>i &&
-                (p.BonePositions[i]-p.Position).sqrMagnitude is >.000001f and <16f;
         }
         public void EndFrame()
         {
@@ -300,7 +324,7 @@ namespace RaidReplay
                             if(!particles.TryGetValue(f.Effect,out var prefab))
                                 prefab=f.Kind switch { Burst.Flash=>flashEffect, Burst.Frag=>fragEffect, _=>null };
                             if(!prefab){Warn("нет эффекта • "+f.Kind);continue;}
-                            bursts.Add(f,view=new BurstView(world,prefab,f.Points[^1].Position,f.Kind==Burst.Smoke));
+                            bursts.Add(f,view=new BurstView(world,prefab,f.Points[^1].Position));
                         }
                         view.Show(time-f.End);
                     }
@@ -313,9 +337,8 @@ namespace RaidReplay
         {
             readonly GameObject root;
             readonly ParticleSystem system;
-            readonly Light light;
             float previous=-1;
-            public BurstView(WorldGraphics world,GameObject prefab,Vector3 position,bool smoke)
+            public BurstView(WorldGraphics world,GameObject prefab,Vector3 position)
             {
                 root=world.Child("Взрыв");
                 root.SetActive(false);
@@ -336,12 +359,6 @@ namespace RaidReplay
                         part.randomSeed=seed++;
                     }
                     system=obj.GetComponent<ParticleSystem>();
-                    if(!smoke)
-                    {
-                        light=root.AddComponent<Light>();
-                        light.type=LightType.Point; light.cullingMask=world.Mask;
-                        light.range=9;light.color=new Color(1,.73f,.42f);
-                    }
                     obj.SetActive(true);
                     root.SetActive(true);
                 }
@@ -350,7 +367,6 @@ namespace RaidReplay
             public void Show(float age)
             {
                 if(age==previous)return;
-                if(light)light.intensity=4f*Mathf.Clamp01(1-age/.15f);
                 bool restart=previous<0 || age<previous || age-previous>.35f;
                 if(system)system.Simulate(restart?age:age-previous,true,restart,false);
                 previous=age;
@@ -362,6 +378,7 @@ namespace RaidReplay
         {
             if(disposed)return;
             disposed=true;
+            DisposeImpacts();
             foreach(var pair in bursts)pair.Value.Dispose();
             foreach(var model in models)if(model){model.SetActive(false); Object.Destroy(model);}
             if(!Loading)Release();

@@ -19,7 +19,7 @@ namespace RaidReplay
     [BepInProcess("EscapeFromTarkov.exe")]
     public sealed partial class Plugin : BepInEx.Unity.IL2CPP.BasePlugin
     {
-        internal const string Version = "1.2.1";
+        internal const string Version = "2.0.0";
         internal const string SptCoreId = "com.sptushonka.core";
         internal new static ReplayLog Log;
         ConfigEntry<int> hz;
@@ -35,6 +35,7 @@ namespace RaidReplay
         TapeWriter tape;
         ModelCapture visuals;
         EffectCapture effects;
+        FilmLighting lighting;
         DoorTape doors;
         Library recording;
         Harmony hooks;
@@ -68,7 +69,7 @@ namespace RaidReplay
                     typeof(EFT.Expansions.ExpansionsPlayerInfo),typeof(EFT.GameModeDescriptor),typeof(EFT.Profile),
                     typeof(EFT.SeasonalRewards.SeasonalRewardController)}),
                     postfix:new HarmonyMethod(typeof(Plugin),nameof(MenuShown)));
-                archive=new ArchiveUI(Storage,(r,k)=>Open(r,null,k),settings);
+                archive=new ArchiveUI(Storage,(r,k,film)=>Open(r,null,k,film),settings);
                 capture=new RaidCapture(()=>settings.RecordingHz,Begin,Sample,End,(i,p)=>visuals?.Add(i,p),
                     (i,p)=>visuals?.BindCorpse(i,p),p=>visuals?.Fill(p));
                 ReplayLoop.Owner=this;
@@ -106,6 +107,7 @@ namespace RaidReplay
                 catch(Exception e){Log.LogWarning("Автоочистка архива",e);}
             }
             tape=new TapeWriter(folder);
+            lighting=new FilmLighting();
             visuals=new ModelCapture(folder,info);
             if(soundEnabled) effects=new EffectCapture(()=>capture.Elapsed);
             try{doors=DoorTape.Capture();}
@@ -114,16 +116,19 @@ namespace RaidReplay
             dropped=0;
             Log.Game.LogInfo("Начата запись • "+info.Map+" • "+info.Hz+" Гц");
         }
-        void Sample(Frame frame)
+        bool Sample(Frame frame)
         {
-            if(tape==null)return;
+            if(tape==null)return false;
+            lighting?.Sample(frame.Time);
             try { visuals.Fill(frame); }
             catch(Exception e) { if(!poseWarning){poseWarning=true;Log.LogWarning("Запись скелета", e);} }
             effects?.Tick(frame.Time);
             if(doors!=null)
                 try{doors.Sample(frame.Time);}
                 catch(Exception e){doors=null;Log.LogWarning("Двери", e);}
-            if(!tape.Add(frame)) dropped++;
+            if(tape.Add(frame))return true;
+            dropped++;
+            return false;
         }
         void End(RaidInfo info)
         {
@@ -135,6 +140,8 @@ namespace RaidReplay
             sound?.Cancel();
             var motion=doors;
             doors=null;
+            var light=lighting;
+            lighting=null;
             try {visuals?.Dispose();}
             catch(Exception e){Log.LogWarning("Завершение записи моделей", e);}
             finally {visuals=null; saved?.Dispose();}
@@ -142,6 +149,8 @@ namespace RaidReplay
             info.Duration=saved.LastTime;
             try{sound?.Finish(recording.Folder(info));}
             catch(Exception e){Log.LogWarning("Не удалось сохранить звуки", e);}
+            try{light?.Save(recording.Folder(info));}
+            catch(Exception e){Log.LogWarning("Не удалось сохранить свет",e);}
             try{motion?.Save(recording.Folder(info));}
             catch(Exception e){Log.LogWarning("Не удалось сохранить двери", e);}
             try
@@ -162,13 +171,13 @@ namespace RaidReplay
             Library.Commit(recording.Folder(info),info);
             Log.LogInfo($"Записано • {ReplayLog.Map(info.Map)} • {saved.Frames} кадров • {info.Actors.Count} участников • {info.Shots.Count} выстрелов • {info.Result} • пропусков очереди {dropped}");
         }
-        void Open(RaidInfo info,Gear gear,int kill=-1)
+        void Open(RaidInfo info,Gear gear,int kill=-1,bool film=false)
         {
             if(viewer!=null || capture.Active || !archive.Open)return;
             Log.Note($"Open replay | map={ReplayLog.Map(info.Map)} format={info.Version} Hz={info.Hz} duration={info.Duration:F2} actors={info.Actors.Count} killIndex={kill}");
             map ??= new ReplayMap();
             Log.BeginReplay();
-            try { viewer=new Viewer(Storage(),map,info,gear,settings,kill); }
+            try { viewer=new Viewer(Storage(),map,info,gear,settings,kill,film); }
             catch { Log.EndReplay();throw; }
             archive.Suspend();
         }

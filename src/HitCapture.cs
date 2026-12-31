@@ -148,6 +148,16 @@ namespace RaidReplay
                     var pose = rig.Read(__instance, false);
                     c.fillPose(pose);
                     if (pose.ModelId >= 0 && pose.BonePositions?.Length >= 29) record.Pose = pose;
+                    // A normal living frame now contains controls rather than
+                    // a skeleton. Keep a second exact snapshot only for a hit.
+                    if (record.Pose!=null && shooter?.iPlayer?.ProfileId is string key &&
+                        c.actors.TryGetValue(key,out var other) && other!=rig && other.Player && !other.Dead &&
+                        other.Index==HitTape.ShooterIndex(c.info,record))
+                    {
+                        var source=other.Read(other.Player,false);
+                        c.fillPose(source);
+                        if(source.ModelId>=0 && source.BonePositions?.Length>=29)record.ShooterPose=source;
+                    }
                 }
                 catch (Exception ex) { c.Report("поза при попадании", ex); }
                 if (fromFika)

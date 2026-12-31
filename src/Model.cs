@@ -9,6 +9,7 @@ namespace RaidReplay
         public int Version = 1;
         public string Id = Guid.NewGuid().ToString("N");
         [System.Text.Json.Serialization.JsonIgnore] public bool Favorite;
+        [System.Text.Json.Serialization.JsonIgnore] public bool HasFilm;
         public string Map = "", MapKey = "", Result = "ДЕЗЕРТИР";
         public DateTime Ended = DateTime.Now;
         public int Hz = 30, LocalActor;
@@ -30,6 +31,7 @@ namespace RaidReplay
     {
         public string Name = "", Side = "";
         public int Level;
+        public CharacterRig Rig;
     }
 
     internal sealed class Gear
@@ -55,11 +57,18 @@ namespace RaidReplay
         public float Distance, Time;
     }
 
+    internal enum ImpactKind : byte { Legacy, Miss, Dust, Concrete, Metal, Wood, Glass, Water, Body }
+
     internal sealed class Shot
     {
         public int Actor = -1;
         public float Time;
         public Vector3[] Points;
+        public bool Secondary;
+        public ImpactKind Surface;
+        public int MaterialId=-1;
+        public float ImpactTime;
+        public Vector3 Impact,Normal;
     }
 
     internal sealed class Frame
@@ -74,6 +83,7 @@ namespace RaidReplay
         public bool Alive, HandsBusy;
         public float Stance = -1;
         public bool Prone, Sprint, Imitation;
+        public MotionFrame Motion;
         public float Fov = 60f;
         public Vector3 Position, Eye;
         public Quaternion Rotation, Look;
@@ -81,5 +91,25 @@ namespace RaidReplay
         public int ModelId = -1;
         public Vector3[] BonePositions;
         public Quaternion[] BoneRotations;
+        public bool Anchor(int index,out ItemAnchor value)
+        {
+            value=default;
+            if (Motion!=null)
+            {
+                var anchor=index==FilmRig.Mesh ? Motion.Weapon : index==FilmRig.Prop ? Motion.Prop : null;
+                if (!anchor.HasValue) return false;
+                value=anchor.Value;
+            }
+            else
+            {
+                if (BonePositions==null || BoneRotations==null || index<0 ||
+                    index>=BonePositions.Length || index>=BoneRotations.Length) return false;
+                value=new ItemAnchor(BonePositions[index],BoneRotations[index]);
+            }
+            var p=value.Position;
+            float x=p.x-Position.x, y=p.y-Position.y, z=p.z-Position.z;
+            var q=value.Rotation;
+            return x*x+y*y+z*z is >.000001f and <16 && q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w is >.99f and <1.01f;
+        }
     }
 }

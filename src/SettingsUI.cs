@@ -75,7 +75,7 @@ namespace RaidReplay
             if(Key(right-221,460,221,Plugin.Log.ReportLabel,enabled:Plugin.Log.ReportAvailable))showReport();
         }
 
-        internal bool Archive(int count,int starred,string size)
+        internal bool Archive(int count,int protectedCount,string size)
         {
             Box(new Rect(x,y,Width,Height),Surface.Modal);
             Section(0,Glyph.Archive,Pick("ЗАПИСЬ И АРХИВ","RECORDING AND ARCHIVE"));
@@ -91,8 +91,8 @@ namespace RaidReplay
             Fill(new Rect(x+left,y+236,Width-2*left,1),Line);
             Toggle(256,Pick("Автоочистка","Auto cleanup"),settings.AutoClean);
             Stepper(309,Pick("Лимит записей","Recording limit"),settings.Limit,1,ReplaySettings.MaxLimit,1,false);
-            int excess=Math.Max(0,count-starred-settings.Limit.Value+1);
-            string hint=Pick("Избранное не входит в лимит. ","Favorites do not count toward the limit. ");
+            int excess=Math.Max(0,count-protectedCount-settings.Limit.Value+1);
+            string hint=Pick("Избранное и проекты FilmMaker вне лимита. ","Favorites and FilmMaker projects are exempt. ");
             if(!settings.AutoClean.Value)
                 hint+=Pick("Автоочистка выключена.","Auto cleanup is off.");
             else if(excess>0)
@@ -130,7 +130,9 @@ namespace RaidReplay
             var viewing=new SettingsUI(x+SettingsUI.Width+20,y,settings,interactive);
             string size=archiveBytes?.IsCompletedSuccessfully==true ? ArchiveSize(archiveBytes.Result)
                 : archiveBytes?.IsFaulted==true ? "—" : "…";
-            if(recording.Archive(all.Count,favorites.Count,size))pendingDelete=all.ToArray();
+            int protectedCount=0;
+            foreach(var raid in all)if(raid.Favorite || raid.HasFilm)protectedCount++;
+            if(recording.Archive(all.Count,protectedCount,size))pendingDelete=all.ToArray();
             viewing.Playback(Plugin.Log.ShowReport);
         }
     }

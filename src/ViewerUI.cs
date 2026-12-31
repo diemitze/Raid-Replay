@@ -57,6 +57,8 @@ namespace RaidReplay
 
         public void Draw()
         {
+            // Fallback for menus with no automatic camera. Never render on Layout.
+            if(Event.current.type==EventType.Repaint)renderGate?.Flush();
             // Use one root-space position for this event, before IMGUI pushes the roster clip.
             if (Event.current.type != EventType.Repaint &&
                 (exitRequested || started && !screenFade.Clear)) return;
@@ -70,6 +72,7 @@ namespace RaidReplay
                 GUI.depth = -1100;
                 GUI.matrix = Matrix4x4.identity;
                 GUI.color = GUI.contentColor = Color.white;
+                if (started && failure == null && leaving == null && film!=null) { DrawFilm(); return; }
                 if (started && failure == null && leaving == null) world.Draw(vision);
                 else Picture(new Rect(0, 0, W, H), Background, Color.white);
                 if (leaving != null)

@@ -106,7 +106,7 @@ namespace RaidReplay
             }
         }
 
-        static void Stroke(Vector2 start, Vector2 end, float width, Color tint)
+        internal static void Stroke(Vector2 start, Vector2 end, float width, Color tint)
         {
             var delta = end - start;
             if (delta.sqrMagnitude < 1) return;
@@ -119,7 +119,7 @@ namespace RaidReplay
             finally { GUI.matrix = saved; }
         }
 
-        static void Circle(Vector2 center, float size, Color tint, float border = 0)
+        internal static void Circle(Vector2 center, float size, Color tint, float border = 0)
         {
             GUI.DrawTexture(Pixels(new Rect(center.x-size/2, center.y-size/2, size, size)), Texture2D.whiteTexture,
                 ScaleMode.StretchToFill, true, 0, tint, border*Scale, size*Scale/2);

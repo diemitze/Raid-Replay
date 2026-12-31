@@ -19,6 +19,26 @@ namespace RaidReplay
         public float Start => Points[0].Time;
         public float End => Points[^1].Time;
 
+        // The airborne object and the in-hand prefab share a bundle. Match
+        // the throw once, at release, so rewinding also restores the mesh.
+        internal int ReleasedModel(Frame frame,Dictionary<int,string> props)
+        {
+            int model=-1;
+            var origin=Points[0].Position;
+            float nearest=2.5f*2.5f;
+            foreach(var pose in frame.Poses)
+            {
+                if(!pose.Alive || !props.TryGetValue(pose.ModelId,out string path) || path!=Bundle)continue;
+                var p=pose.Anchor(FilmRig.Prop,out var hand) ? hand.Position : pose.Eye;
+                float x=p.x-origin.x,y=p.y-origin.y,z=p.z-origin.z;
+                float distance=x*x+y*y+z*z;
+                if(distance>=nearest)continue;
+                nearest=distance;
+                model=pose.ModelId;
+            }
+            return model;
+        }
+
         // Both the registration callback and the sampler can see the same frame.
         public void Add(Sample p, bool burst)
         {

@@ -24,7 +24,7 @@ namespace RaidReplay
     {
         public static bool Accept(Shot shot,Vector3 shooter,ref float previous)
         {
-            if(shot.Points==null || shot.Points.Length<2 || shot.Time-previous<.035f)return false;
+            if(shot.Secondary || shot.Points==null || shot.Points.Length<2 || shot.Time-previous<.035f)return false;
             var p=shot.Points[0];
             float x=p.x-shooter.x,y=p.y-shooter.y,z=p.z-shooter.z;
             if(x*x+y*y+z*z>9f)return false;
