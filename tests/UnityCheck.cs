@@ -8,7 +8,7 @@ using System.Runtime.Loader;
 // Standalone metadata smoke test. Never invoke a Unity method or install a patch.
 static class UnityCheck
 {
-    const string ExpectedVersion = "1.2.1";
+    const string ExpectedVersion = "2.0.0";
     const BindingFlags Static = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
     static void Require(bool ok, string detail)
     {
@@ -101,6 +101,7 @@ static class UnityCheck
         };
         var mod = AssemblyLoadContext.Default.LoadFromAssemblyPath(args[1]);
         CheckReport(mod);
+        FilmLightingChecks.Run(mod);
         var types=mod.GetTypes();
         foreach (var t in types)
             foreach (var m in t.GetMethods(Static | BindingFlags.Instance | BindingFlags.DeclaredOnly))
@@ -115,6 +116,12 @@ static class UnityCheck
         bool Shared(MethodBase m) => m.CustomAttributes.Any(a =>
             a.AttributeType.FullName=="Il2CppInterop.Common.Attributes.SharedBodyAttribute");
         string NameOf(MethodBase m) => m.DeclaringType.FullName+"."+m.Name;
+        var callbacks=(List<MethodInfo>)mod.GetType("RaidReplay.GameLocomotion",true)
+            .GetMethod("Callbacks",Static).Invoke(null,null);
+        Require(callbacks.Count==14 && !callbacks.Any(Shared) && callbacks.All(m=>!m.IsStatic &&
+            m.ReturnType==typeof(void) && m.GetParameters()[0].ParameterType.FullName=="UnityEngine.Animator"),
+            "Unsafe animator callback");
+        Console.WriteLine($"PASS • {callbacks.Count} isolated EFT state callbacks, no shared method bodies");
         Console.WriteLine($"Interchange • {mall.Count} callbacks, shared: {mall.Count(Shared)}");
         Require(mall.Any(m=>NameOf(m)=="LocationScene.Awake"),"Missing LocationScene gate");
         Require(!mall.Any(m=>NameOf(m)=="EFT.Visual.Flicker.OnDestroy" || NameOf(m)=="CullingObject.Awake"),
@@ -130,6 +137,12 @@ static class UnityCheck
         }
         catch(TargetInvocationException ex) when(ex.InnerException is InvalidOperationException) {}
         var visual=mod.GetType("RaidReplay.ReplayMap",true).GetMethod("IsVisual",Static);
+        var env=isolation.GetMethod("FilmEnvironment",Static);
+        bool Profile(int id)=>(bool)env.Invoke(null,new object[]{id});
+        Require(Profile(525) && Profile(540) && Profile(15) && !Profile(524) && !Profile(115),
+            "FilmMaker environment scenes");
+        Require(mod.GetType("RaidReplay.FilmExposure")==null && mod.GetType("RaidReplay.FilmPost")==null,
+            "Manual FilmMaker grading included");
         Require(scenes.ContainsKey(115) && scenes.ContainsKey(758) &&
             (bool)visual.Invoke(null,new object[]{"Assets/Content/Locations/Laboratory/Laboratory_DesignStuff.unity"}) &&
             (bool)visual.Invoke(null,new object[]{"Assets/Content/Locations/Laboratory_Event/Laboratory_Event_DesignStuff.unity"}),

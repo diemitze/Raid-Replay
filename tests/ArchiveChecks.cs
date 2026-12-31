@@ -271,7 +271,12 @@ namespace RaidReplay
             Check(!Open().All()[0].Favorite && lib.TrimForNext(1)==1,"Unstarred item eligible");
             var kept=New(7);
             lib.SetFavorite(kept,true);
-            New(8);
+            var movie=New(8);
+            var project=Path.Combine(lib.Folder(movie),FilmProject.FileName);
+            File.WriteAllText(project,"{}");
+            File.WriteAllBytes(Path.Combine(lib.Folder(movie),"lighting.rr"),new byte[75]);
+            Check(lib.TrimForNext(1)==0 && lib.All().Find(r=>r.Id==movie.Id).HasFilm &&
+                lib.RecordingBytes(lib.All().ToArray())==ExpectedSize(),"FilmMaker project protected and counted");
             var confirmed=lib.All().ToArray();
             var later=New(9);
             foreach(var item in confirmed)lib.Delete(item);

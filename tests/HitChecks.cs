@@ -216,7 +216,8 @@ namespace RaidReplay
             shot.Measure(new float[] { 10, 20, 10, 2, 15, 17, 18 }, new float[] { 9, 17.5f, 10, 0, 15, 16, 19 });
             Check(shot.Total == 6.5f && shot.Loss[3] == 2 && shot.Loss[6] == 0, "Damage was not measured per part");
             tape.Events.Add(shot);
-            var incoming = new HitRecord { Time = 2, Victim = 1, Part = 1, Pose = source.Poses[1], ShooterActor = 0 };
+            var incoming = new HitRecord { Time = 2, Victim = 1, Part = 1, Pose = source.Poses[1], ShooterActor = 0,
+                ShooterPose = source.Poses[0] };
             incoming.Measure(new float[] { 5, 0, 0, 0, 0, 0, 0 }, new float[] { -30, 0, 0, 0, 0, 0, 0 });
             Check(incoming.Total == 5, "Lethal hit counted excess damage as lost HP");
             incoming.Measure(new float[7], new float[] { float.NaN, 0, 0, 0, 0, 0, 0 });
@@ -249,12 +250,20 @@ namespace RaidReplay
             Position(first.Point.Value,shot.Point.Value);
             Position(first.Direction.Value,shot.Direction.Value);
             Same(source,new Frame { Time = 2, Poses = { first.Pose, copy.Events[1].Pose } });
+            Check(copy.Events[0].ShooterPose==null && copy.Events[1].ShooterPose?.Actor==0,"Exact attacker at hit time");
+            Same(source,new Frame { Time = 2, Poses = { copy.Events[1].ShooterPose,copy.Events[1].Pose } });
             Check(copy.Events[1].Total == 0 && copy.Events[2].Total == -1 && copy.Events[2].Pose == null &&
                 copy.Events[2].Kind == HitKind.Fragment && copy.Events[2].Lethal &&
                 copy.Events[2].Point == null && copy.Events[2].Direction == null, "Zero loss vs. unavailable data");
 
             string file = Path.Combine(next,HitTape.FileName);
             var bytes = File.ReadAllBytes(file);
+            Check(BitConverter.ToInt32(bytes,0)==0x33485252,"Two-pose hit format");
+            var oldFormat=(byte[])bytes.Clone();
+            BitConverter.GetBytes(0x32485252).CopyTo(oldFormat,0);
+            File.WriteAllBytes(file,oldFormat);
+            Invalid(()=>HitTape.Load(next,raid),"Legacy format accepted two poses");
+            File.WriteAllBytes(file,bytes);
             using (var stream = File.OpenWrite(file)) stream.SetLength(bytes.Length-1);
             Invalid(() => HitTape.Load(next,raid), "Truncated hit tape");
             foreach (var (offset,value) in new[] { (0,0), (4,int.MaxValue), (8,BitConverter.SingleToInt32Bits(float.NaN)), (12,2), (16,2), (20,7) })

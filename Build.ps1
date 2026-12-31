@@ -1,8 +1,5 @@
 param([string]$Game = $env:SPT_GAME, [switch]$Test, [switch]$Install)
 $ErrorActionPreference = 'Stop'
-if ([string]::IsNullOrWhiteSpace($Game)) {
-    throw 'Pass -Game with the SPT folder containing EscapeFromTarkov.exe or set SPT_GAME.'
-}
 $Game = (Resolve-Path -LiteralPath $Game).Path
 $core = Join-Path $Game 'BepInEx\plugins\sptushonka\SPTushonka.Core.dll'
 if (!(Test-Path "$Game\BepInEx\interop\Assembly-CSharp.dll") -or

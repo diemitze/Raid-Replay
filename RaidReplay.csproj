@@ -4,34 +4,24 @@
     <Core>$(Game)\BepInEx\core</Core>
     <Interop>$(Game)\BepInEx\interop</Interop>
     <TargetFramework>net10.0</TargetFramework>
-    <Version>1.2.1</Version>
+    <Version>2.0.0</Version>
     <LangVersion>latest</LangVersion>
     <EnableDefaultItems>false</EnableDefaultItems>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
     <NoStdLib>true</NoStdLib>
     <DebugType>embedded</DebugType>
-    <!-- Keep embedded diagnostics identical in Git checkouts and source archives. -->
-    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
-    <EnableSourceLink>false</EnableSourceLink>
-    <EmbedUntrackedSources>false</EmbedUntrackedSources>
     <PathMap>$(MSBuildProjectDirectory)=/_/RaidReplay</PathMap>
     <Optimize>true</Optimize>
     <OutputPath>dist\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
-  <Target Name="CheckGamePath" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(Game)' == ''" Text="Set SPT_GAME or pass -p:Game with the path to your SPT installation." />
-    <Error Condition="!Exists('$(Interop)\Assembly-CSharp.dll')" Text="Launch SPT once to generate the BepInEx interop assemblies." />
-  </Target>
   <ItemGroup>
     <Compile Include="src\*.cs" />
     <EmbeddedResource Include="assets\Controls.png" LogicalName="RaidReplay.Controls.png" />
     <EmbeddedResource Include="assets\HitCells.bin" LogicalName="RaidReplay.HitCells.bin" />
     <EmbeddedResource Include="assets\Lucide-LICENSE.txt" LogicalName="RaidReplay.Lucide-LICENSE.txt" />
-  </ItemGroup>
-  <ItemGroup Condition="'$(Game)' != ''">
     <Reference Include="$(Game)\dotnet\System.*.dll;$(Game)\dotnet\mscorlib.dll;$(Game)\dotnet\netstandard.dll;$(Game)\dotnet\Microsoft.CSharp.dll"
                Exclude="$(Game)\dotnet\*.Native.dll" Private="false" />
     <Reference Include="$(Core)\BepInEx*.dll;$(Core)\0Harmony.dll;$(Core)\Il2CppInterop.Runtime.dll;$(Core)\Il2CppInterop.Common.dll;$(Core)\SemanticVersioning.dll" Private="false" />

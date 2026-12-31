@@ -1,58 +1,88 @@
-# Raid Replay 1.2.0
+# Raid Replay 2.0.0
 
-[Русская версия](docs/README.ru.md) · [Reporting a problem](docs/Diagnostics.txt)
+Raid Replay automatically records your single-player raids in SPT. Watch a firefight from another player's perspective, inspect the shot that ended it, or use **FilmMaker** to turn the encounter into a video.
 
-Raid Replay records your SPT raids and lets you revisit them from the main menu. Fly around the map, follow a player in first person, or jump to two seconds before a kill. Tactical view shows shot paths and sight lines.
+**Windows · SPT 5.0.1 · EFT 1.3.5.1.48982 · BepInEx 6 IL2CPP**
 
-**Target** — SPT 5.0.1 on Windows, EFT 1.3.5.1.48982, Unity 6000.5.7f1 and BepInEx 6 IL2CPP. The day and night versions of Factory are supported. The event version is excluded.
+[Changes since 1.2.1](CHANGELOG.md) · [FilmMaker guide](docs/FilmMaker.md) · [Reporting a problem](docs/Diagnostics.txt)
 
-## Install and play
+## Install or update
 
-1. Close the game. If you have the compiled release, extract its `BepInEx` folder into the folder containing `EscapeFromTarkov.exe`. The plugin belongs at `BepInEx\plugins\RaidReplay\RaidReplay.dll`.
-2. Start the game and complete a raid. Recording defaults to 30 Hz.
-3. Click the camera beside the play button in the main menu. Select a raid and click **Watch**. Open **Settings** in the archive to turn recording off or select 20, 30 or 60 Hz for the next raid.
+1. Close the game and download `RaidReplay-2.0.0-SPT-5.0.1.7z` from the release page.
+2. Extract the archive's `BepInEx` folder into your SPT folder, alongside `EscapeFromTarkov.exe`. When updating, replace the plugin files and keep your recordings and settings.
+3. Check that the plugin is at `BepInEx\plugins\RaidReplay\RaidReplay.dll`, then launch SPT.
 
-| Control | Action |
+Existing SPT 5 recordings open without conversion. Record a new raid to capture the additional weapon actions and impact details introduced in 2.0.0. SPT 4 recordings cannot be imported.
+
+## Your first replay
+
+Recording is on by default. Finish a raid, return to the main menu and click the **camera icon next to Play**. Select a recording in **Raid Archive**.
+
+| Open | What you can do |
 | --- | --- |
-| WASD, Q / E | Move, descend or ascend |
-| Right mouse button, wheel | Rotate the camera, adjust field of view |
-| Click a player repeatedly | Approach, switch to first person, detach |
-| Space, left / right | Pause or resume, seek by five seconds |
-| J / K | Jump to the previous or next kill |
-| Tab, F1 | Toggle tactical view, show all controls |
+| **Watch** | Fly around the map, follow a grenade or switch to another player's first-person view. Pause, change speed or step through the action frame by frame. |
+| **Gear** | Inspect the equipment you brought into the raid, including the items inside containers. |
+| **3D Hits** | Filter hits dealt or received. Rotate the scene to check the impact point, incoming direction, damage, ammunition and penetration. |
+| **FilmMaker** | Set a camera path, trim the clip and export it as a video or a sequence of images. |
 
-## What's new in 1.2.0
+**Looking for a particular fight?** Click a kill marker during playback to jump back two seconds before the kill. Turn on **Tactical** to see shot paths and where players were looking. You can also switch between normal, night vision and thermal views.
 
-- **Archive size.** Open **Settings → Recording and archive** to see how much space this profile's recordings use. The total next to **Delete all recordings** includes favorites. Automatic cleanup still skips favorites.
-- **Smoother navigation.** Scroll the raid and hit lists with the mouse wheel. The raid details stay in place when you switch between the archive and gear. Replay loading fades into the first frame or back to the archive if you cancel.
-- **3D Hits.** The initial camera checks the map for obstacles and tries to show both players. Drag to rotate and use the wheel to zoom. **Reset view** returns to the initial angle. The red dot marks the impact. Yellow arrows indicate the incoming direction when available. The line length is approximate.
-- **Fika.** New recordings can include outgoing hits against other players. When only the other client knows the final HP loss, the attacker sees a dash. Solo play does not require Fika.
+Press **F1** during playback to see the controls and open settings. You can adjust the interface scale and keep shot trails visible longer in normal and tactical views.
 
-Earlier SPT 5 recordings remain playable. Hit review requires recorded hit data. The mod does not add events to old raids. See the [release notes](CHANGELOG.md) for upgrade instructions.
+## Make a clip with FilmMaker
+
+FilmMaker is experimental. You may encounter bugs, and some lighting, weather, effects and sounds can differ from the live raid.
+
+1. Open **FilmMaker** and click **Got it** after the scene loads.
+2. In an empty project, select an actor and a moment on the timeline. Open **Keys** and choose **Orbit** or **Push in**.
+3. Press **Space** to preview the shot. Drag the diamonds on the timeline to adjust the timing.
+4. Choose **Export** to save an MP4 or a PNG sequence at 24, 30 or 60 fps, up to 4K. To capture the clip yourself, select **OBS** and start recording in OBS Studio.
+
+**MP4 requires FFmpeg** with libx264 and AAC. Place `ffmpeg.exe` next to `RaidReplay.dll` or add it to your system PATH and restart the launcher and game. FFmpeg is not included. PNG export works without it.
+
+See the [FilmMaker guide](docs/FilmMaker.md) for camera controls, keyframes, audio and export settings.
+
+## Recordings and storage
+
+In the archive settings, you can turn recording on or off, choose **20, 30 or 60 Hz** and set a recording limit. Higher rates capture more detail and use more disk space. Changes to the recording rate apply to the next raid.
+
+| Content | Location relative to the SPT folder |
+| --- | --- |
+| Raid recordings | `BepInEx\RaidReplay\Raids` |
+| FilmMaker project | `film.json` next to the recording's `raid.json` |
+| Exported clips | `BepInEx\RaidReplay\Films` |
+
+Automatic cleanup skips favorites and raids with FilmMaker projects. These recordings do not count toward the limit. **Manually deleting a raid also deletes its project.** Exported clips stay in the Films folder.
+
+## Troubleshooting
+
+- **No recordings appear.** Check that recording is enabled in the archive settings, then finish a new raid.
+- **MP4 export fails.** Check the FFmpeg location and available disk space. Try a short PNG export to test the camera path independently of FFmpeg.
+- **Something looks wrong.** In a replay, press **F1** and choose **Settings → Show report**. In FilmMaker, choose **F1 → Show report**. Follow the [diagnostic instructions](docs/Diagnostics.txt) before sharing a report.
 
 ## Build from source
 
-Use PowerShell 7, a .NET SDK, the .NET 10 runtime and Node.js. The reference build used SDK 11.0.101 and Node.js 24.22.1. Start SPT once to generate `BepInEx\interop`, then close the game. The build references your local game libraries.
+Use PowerShell 7 and the .NET 10 SDK. The test suite also requires Node.js. Launch your local SPT 5.0.1 installation once so BepInEx generates the interop assemblies, then close the game. The repository does not include game files.
 
-From the repository root, replace the example path with your SPT folder.
-
-```powershell
-.\Build.ps1 -Game 'C:\Games\SPT' -Test
-```
-
-This writes `dist\RaidReplay.dll` and runs offline checks without installing the plugin. The checks cover recording, seeking, 3D hits, favorites, cleanup, equipment filtering, scene metadata and diagnostics. Visuals and audio still need an in-game check.
-
-The archive includes the scene index for 3D Hits. To regenerate `assets\HitCells.bin` from your local game files, run `node tests\Scenes.cjs 'C:\Games\SPT' --cells` before building.
-
-To build, test and install the DLL, run the following commands. Both scripts also accept the `SPT_GAME` environment variable in place of `-Game`.
+From the repository root, set `SPT_GAME` to the folder containing `EscapeFromTarkov.exe` and run the build and tests.
 
 ```powershell
-.\Build.ps1 -Game 'C:\Games\SPT' -Install
-.\Status.ps1 -Game 'C:\Games\SPT'
+$env:SPT_GAME = 'C:\Games\SPT'
+pwsh -File ./Build.ps1 -Test
 ```
 
-## Local files
+The build produces `dist\RaidReplay.dll`. To run the checks and copy the DLL into the selected SPT installation, run `pwsh -File ./Build.ps1 -Install` with the game closed.
 
-Recordings are stored per profile under `BepInEx\RaidReplay\Raids`. The plugin reads existing SPT 5 recordings. It cannot import SPT 4 recordings. Keep recordings, profiles and full game logs out of public issues. [Diagnostic reports](docs/Diagnostics.txt) stay on your computer.
+### Optional checks
 
-The control icons are covered by the [Lucide and Feather notices](assets/Lucide-LICENSE.txt).
+| Command | Requirements and purpose |
+| --- | --- |
+| `pwsh -File ./tests/FilmExport.ps1` | Tests video and audio export. Put both `ffmpeg.exe` and `ffprobe.exe` on PATH. |
+| `pwsh -File ./tests/TestUnityOrigin.ps1` | Checks character positioning in an isolated Unity project. Set `UNITY_EDITOR` to the full path of `Unity.exe` and keep `SPT_GAME` set. |
+| `pwsh -File ./tests/TestRenderTiming.ps1` | Checks render timing in an isolated Unity project. Uses the same `UNITY_EDITOR` setting. |
+
+The Unity scripts create temporary projects under `obj`.
+
+## Credits
+
+The controls use [Lucide icons](assets/Lucide-LICENSE.txt).
